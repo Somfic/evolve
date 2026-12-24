@@ -37,6 +37,8 @@ struct Sighting {
     more: u32
     /// Whip, feeler, gill and fin, a byte each.
     rest: u32
+    /// Brain, a byte.
+    last: u32
 }
 
 fn form_of(s: Sighting) -> Form {
@@ -52,6 +54,7 @@ fn form_of(s: Sighting) -> Form {
         byte(s.rest, 8)
         byte(s.rest, 16)
         byte(s.rest, 24)
+        byte(s.last, 0)
     ]
     let mut sum = 0.0
     for share in shares { sum += share }
@@ -107,7 +110,7 @@ pub struct Taxonomy {
 impl Taxonomy {
     /// Starts with a world that has just begun.
     pub fn new(gpu: &mut wgpu::Gpu, life: &Life) -> Taxonomy {
-        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0 }
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
         let mut tree = Taxonomy {
             groups: List::empty()
             nodes: List::empty()
@@ -152,7 +155,7 @@ impl Taxonomy {
 
     /// What `save` wrote.
     mod fn open(gpu: &mut wgpu::Gpu, from: &mut Opening, seed: u32) -> Taxonomy {
-        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0 }
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
         let (tick, nodes, groups) = (from.number(), from.number(), from.number())
         let mut tree = Taxonomy {
             groups: List::empty()
@@ -201,7 +204,7 @@ impl Taxonomy {
         let (creatures, traits, parts) = (life.creatures, life.traits, life.parts)
         gpu.fill(&mut .noted, (i) => {
             let c = creatures.clamped(i)
-            if c.matter == 0 { return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0 } }
+            if c.matter == 0 { return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 } }
             let body = traits.clamped(i)
             // Any there is at all counts as some.
             let part = (area: f32) => if area <= 0.0 { 0 as u32 } else {
@@ -229,6 +232,7 @@ impl Taxonomy {
                     | (count.max(1) - 1).min(15) << 24
                     | twins.min(15) << 28
                 rest: part(body.whip) | part(body.feeler) << 8 | part(body.gill) << 16 | part(body.fin) << 24
+                last: part(body.brain)
             }
         })
         gpu.read(&.noted, .notes.as_slice_mut())

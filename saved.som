@@ -59,7 +59,7 @@ impl Opening {
 fn shape_of_file() -> [u32; 5] = [
     MARK
     size_of<Creature>() as u32
-    size_of<Genome>() as u32
+    (size_of<Genome>() + WIRES * 4) as u32
     size_of<Act>() as u32
     SLOTS as u32
 ]
@@ -95,6 +95,10 @@ pub fn save_world(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, path: strin
     out.put(slots.as_slice())
     out.put(alive.as_slice())
     put_buffer(gpu, &mut out, &genomes, Genome::luca())
+    let from_wires = life.wires
+    let mut wires: gpu::Buffer<f32> = gpu.buffer(count * WIRES)
+    gpu.fill(&mut wires, (k) => from_wires.clamped(there.clamped(k / WIRES) as usize * WIRES + k % WIRES))
+    put_buffer(gpu, &mut out, &wires, 0.0)
     put_buffer(gpu, &mut out, &acts, STILL)
     put_buffer(gpu, &mut out, &life.water.nutrient.plain(), 0 as u32)
     put_buffer(gpu, &mut out, &life.water.detritus.plain(), 0 as u32)
@@ -129,6 +133,7 @@ pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) ->
     let slots = from.some(count, 0 as u32)
     let alive = from.some(count, NOBODY)
     let genomes = from.some(count, Genome::luca())
+    let wires = from.some(count * WIRES, 0.0 as f32)
     let acts = from.some(count, STILL)
     let nutrient = from.some(CELLS, 0 as u32)
     let detritus = from.some(CELLS, 0 as u32)
@@ -153,6 +158,7 @@ pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) ->
         *place = k as u32 + 1
     }
     let who = gpu.upload(who.as_slice())
+    let wires = gpu.upload(wires.as_slice())
     let (alive, genomes, acts) = (
         gpu.upload(alive.as_slice())
         gpu.upload(genomes.as_slice())
@@ -167,10 +173,14 @@ pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) ->
         let k = who.clamped(i)
         if k == 0 { STILL } else { acts.clamped((k - 1) as usize) }
     })
+    gpu.fill(&mut life.wires, (k) => {
+        let from = who.clamped(k / WIRES)
+        if from == 0 { 0.0 } else { wires.clamped((from - 1) as usize * WIRES + k % WIRES) }
+    })
     let grown_from = life.genomes
     gpu.fill(&mut life.traits, (i) => {
         let genome = grown_from.clamped(i)
-        genome.grown().traits(genome.brain())
+        genome.grown().traits(genome.nerves)
     })
     gpu.fill(&mut life.parts, (i) => {
         let shape = grown_from.clamped(i / SEGMENTS).grown()

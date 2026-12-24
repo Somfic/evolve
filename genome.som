@@ -9,6 +9,7 @@ pub @const SEGMENTS: usize = 16
 /// creatures; armour makes biting harder, a muscle pushes, an eye sees. A whip is a thread that
 /// beats, enough to move a small body, and a feeler a bristle that feels others swim. A gill takes
 /// oxygen from the water, and a fin holds a swimmer to its course.
+/// A brain is what's between senses and muscles, but for reflexes: the bigger, the more cells.
 pub @const EMPTY: u32 = 0
 pub @const LEAF: u32 = 1
 pub @const ABSORBER: u32 = 2
@@ -20,19 +21,24 @@ pub @const WHIP: u32 = 7
 pub @const FEELER: u32 = 8
 pub @const GILL: u32 = 9
 pub @const FIN: u32 = 10
+pub @const BRAIN: u32 = 11
 /// How many kinds mutation picks from, `LEAF` the first.
-pub @const KINDS: u32 = 10
+pub @const KINDS: u32 = 11
 
-/// What a brain is told (`Senses`), what it remembers from tick to tick, and what it decides (`Act`).
+/// What it senses (`Senses`), the most cells a brain has, each of which hears all the others as they were a tick ago and so
+/// remembers, and what's decided (`Act`).
 pub @const SENSES: usize = 14
-pub @const MEMORY: usize = 4
-/// Both together: all that a brain hears.
-pub @const HEARS: usize = 18
+pub @const MEMORY: usize = 12
+/// Senses and cells together: all there is to hear.
+pub @const HEARS: usize = 26
 pub @const DECISIONS: usize = 3
-/// From each sense and memory to each memory, then from each to each decision.
-pub @const WIRES: usize = 126
+/// From each sense and cell to each cell, then from each to each decision. A sense wired to a decision is a reflex, which
+/// takes no brain.
+pub @const WIRES: usize = 390
 /// Where the wires to decisions start.
-pub @const DECIDING: usize = 72
+pub @const DECIDING: usize = 312
+/// How much brain a cell takes up.
+@const CELL_ROOM: f32 = 0.12
 
 /// How often a child differs from its parent, for each of the changes a birth may make.
 @const CHANGES: u32 = 3
@@ -42,7 +48,7 @@ pub @const DECIDING: usize = 72
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
 /// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
-@const BUDS: u32 = 27
+@const BUDS: u32 = 30
 @const REWIRE_CHANCE: f32 = 0.35
 @const SMALLEST: f32 = 0.4
 @const LARGEST: f32 = 4.0
@@ -68,20 +74,26 @@ pub struct Segment {
     pub id: u32 = 0
 }
 
+/// What's inherited but for the nerves, of which there are `WIRES` more: those are kept apart, and worked out one by one, as a
+/// kernel that has them all in hand takes the driver ages to compile.
 @Copy
 pub struct Genome {
     pub segments: [Segment; 16]
-    pub wires: [f32; 126]
     /// How often its children have genes of another creature near too, 0 to 1.
     pub mixes: f32 = 0.0
+    /// How strong all its nerves are together, which have to be kept alive.
+    pub nerves: f32 = 1.5
 }
 
 pub @const NOTHING: Segment = Segment { kind: 0, parent: 0, angle: 0.0, length: 0.0, width: 0.0, mirror: 0 }
 
-/// The wire to decision `to` from sense or, after the senses, memory `from`.
+/// The wire to decision `to` from sense or, after the senses, cell `from`.
 pub fn deciding(from: usize, to: usize) -> usize = DECIDING + from * DECISIONS + to
 
-/// The wire to memory `to` from sense or, after the senses, memory `from`.
+/// How many cells a brain of `area` has.
+pub fn cells_of(area: f32) -> usize = ((area / CELL_ROOM + 0.001) as usize).min(MEMORY)
+
+/// The wire to cell `to` from sense or, after the senses, cell `from`.
 pub fn remembering(from: usize, to: usize) -> usize = from * MEMORY + to
 
 /// The part that sense `from` takes: an eye for which way it's lighter and all about what's seen, a feeler for who swims
@@ -105,16 +117,11 @@ fn fitted(part: Segment) -> Segment {
 }
 
 impl Genome {
-    /// The common ancestor of everything: one small cell that lives on the soup. Its brain only says "go on": a muscle,
-    /// once there's one, pushes, and a mouth bites.
+    /// The common ancestor of everything: one small cell that lives on the soup.
     pub fn luca() -> Genome {
         let mut segments = [NOTHING; 16]
         segments[0] = Segment { kind: ABSORBER, parent: 0, angle: 0.0, length: 1.4, width: 1.4, mirror: 0 }
-        let mut wires = [0.0; 126]
-        wires[DECIDING] = 0.5
-        wires[DECIDING + 1] = 0.5
-        wires[DECIDING + 2] = 0.5
-        Genome { segments, wires }
+        Genome { segments }
     }
 
     /// How many segments it has: they're kept together, first to last.
@@ -132,11 +139,14 @@ impl Genome {
         false
     }
 
-    /// How much brain there is to keep alive: all its wires' strengths together.
-    pub fn brain(&self) -> f32 {
-        let mut all = 0.0
-        for i in 0..WIRES { all += .wires[i].abs() }
-        all
+    /// How many cells its brain has, by its genes.
+    pub fn cells(&self) -> usize {
+        let mut area = 0.0
+        for i in 0..SEGMENTS {
+            let gene = .segments[i]
+            if gene.kind == BRAIN { area += gene.length * gene.width * (if gene.mirror != 0 { 2.0 } else { 1.0 }) }
+        }
+        cells_of(area)
     }
 
     /// Where the gene `id` is; `SEGMENTS` if it has none.
@@ -167,45 +177,34 @@ impl Genome {
         let mut child = *self
         child.segments = [NOTHING; 16]
         if random.chance(0.5) { child.mixes = other.mixes }
-        let mut count: usize = 0
-        for side in 0..2 {
-            let (from, with) = if side == 0 { (*self, *other) } else { (*other, *self) }
-            for i in 0..SEGMENTS {
-                let mut gene = from.segments[i]
-                break if gene.kind == EMPTY
-                let above = gene.parent as usize
-                let grows_from = if above < SEGMENTS { from.segments[above].id } else { 0 }
-                let at = with.place_of(gene.id)
-                let either = random.chance(0.5)
-                if at < SEGMENTS {
-                    continue if side == 1
-                    if either { gene = with.segments[at] }
-                } else { continue if !either }
-                let place = if i == 0 { 0 } else { child.place_of(grows_from) }
-                if place < SEGMENTS && count < SEGMENTS {
-                    gene.parent = place as u32
-                    child.segments[count] = gene
-                    count += 1
-                }
-            }
-        }
-        // All that one sense does comes from one of them, from the one who has the part for it if only one does. Memory comes
-        // as a whole: what one remembers means nothing to the other's brain.
-        let coins = random.next_u32()
-        let sees = other.has(EYE)
-        let feels = other.has(FEELER)
-        let one_sees = .has(EYE) != sees
-        let one_feels = .has(FEELER) != feels
-        for i in 0..WIRES {
-            let from = if i < DECIDING { i / MEMORY } else { (i - DECIDING) / DECISIONS }
-            let by = organ(from)
-            let coin = if i < DECIDING || from >= SENSES { SENSES } else { from }
-            let its = if by == EYE && one_sees { sees } else if by == FEELER && one_feels { feels } else {
-                (coins >> coin as u32 & 1) == 1
-            }
-            if its { child.wires[i] = other.wires[i] }
-        }
+        let count = child.given(self, other, 0, true, random)
+        child.given(other, self, count, false, random)
         child
+    }
+
+    /// Adds genes of `from` to the `count` it has, and says how many it has then. Those that `with` has too come from either
+    /// if `shared`, and are left out if not.
+    fn given(&mut self, from: &Genome, with: &Genome, count: usize, shared: bool, random: &mut Random) -> usize {
+        let mut count = count
+        for i in 0..SEGMENTS {
+            let mut gene = from.segments[i]
+            break if gene.kind == EMPTY
+            let above = gene.parent as usize
+            let grows_from = if above < SEGMENTS { from.segments[above].id } else { 0 }
+            let at = with.place_of(gene.id)
+            let either = random.chance(0.5)
+            if at < SEGMENTS {
+                continue if !shared
+                if either { gene = with.segments[at] }
+            } else { continue if !either }
+            let place = if i == 0 { 0 } else { .place_of(grows_from) }
+            if place < SEGMENTS && count < SEGMENTS {
+                gene.parent = place as u32
+                .segments[count] = gene
+                count += 1
+            }
+        }
+        count
     }
 
     /// A child's genome: mostly the same, now and then changed a little.
@@ -213,85 +212,39 @@ impl Genome {
         let mut child = *self
         for _ in 0..CHANGES {
             if random.chance(CHANGE_CHANCE) {
-                child = child.changed(random.next_u32(), random.next_u32(), random.next(), random.next())
-            }
-        }
-        if random.chance(REWIRE_CHANCE) {
-            for _ in 0..3 {
-                let at = random.below(WIRES as u32) as usize
-                let by = (random.next() - 0.5) * 1.6
-                let cut = random.chance(0.15)
-                if at < WIRES {
-                    child.wires[at] = if cut { 0.0 } else { (child.wires[at] + by).clamp(-STRONGEST, STRONGEST) }
-                }
+                child.change(random.next_u32(), random.next_u32(), random.next(), random.next())
             }
         }
         if random.chance(MIXES_CHANCE) { child.mixes = (child.mixes + random.next() - 0.5).clamp(0.0, 1.0) }
-        // Nerves from a part that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
-        let sees = .has(EYE) && child.has(EYE)
-        let feels = .has(FEELER) && child.has(FEELER)
-        for i in 0..WIRES {
-            let from = if i < DECIDING { i / MEMORY } else { (i - DECIDING) / DECISIONS }
-            let by = organ(from)
-            if by == EYE && !sees || by == FEELER && !feels { child.wires[i] = 0.0 }
-        }
-        if child.has(EYE) && !.has(EYE) {
-            // A first eye is wired to the muscles of both sides, one to work harder as the other works less, by the side on
-            // which it's lighter or something is. It's chance whether that turns the body toward it or away.
-            let from: usize = if random.chance(0.5) { 6 } else { 9 }
-            child = child.steered(from, (random.next() - 0.5) * 3.0)
-        }
-        if child.has(FEELER) && !.has(FEELER) {
-            // A first feeler's goes there too, and how strongly it feels makes both sides work harder, or less.
-            child = child.steered(13, (random.next() - 0.5) * 3.0)
-            let strength = (random.next() - 0.5) * 6.0
-            let (right, left) = (deciding(12, 0), deciding(12, 1))
-            if right < WIRES && left < WIRES {
-                child.wires[right] = strength
-                child.wires[left] = strength
-            }
-        }
-        child
-    }
-
-    /// With sense `from` wired to the muscles of both sides, one to work harder as the other works less.
-    fn steered(&self, from: usize, strength: f32) -> Genome {
-        let mut child = *self
-        let (right, left) = (deciding(from, 0), deciding(from, 1))
-        if right < WIRES && left < WIRES {
-            child.wires[right] = strength
-            child.wires[left] = -strength
-        }
         child
     }
 
     /// One change: which is by `pick`, where by `place`, how much by `a` and `b`, each 0 to 1.
-    fn changed(&self, pick: u32, place: u32, a: f32, b: f32) -> Genome {
-        let mut child = *self
-        let count = child.count()
-        if count == 0 { return child }
+    fn change(&mut self, pick: u32, place: u32, a: f32, b: f32) {
+        let count = .count()
+        if count == 0 { return }
         let at = (place >> 4) as usize % count
-        if at >= SEGMENTS { return child }
-        let mut part = child.segments[at]
+        if at >= SEGMENTS { return }
+        let mut part = .segments[at]
         let what = (pick >> 4) % 100
         if what < 45 {
             // Grown or shrunk a little.
             part.length = part.length * (0.7 + 0.6 * a)
             part.width = part.width * (0.7 + 0.6 * b)
-            child.segments[at] = fitted(part)
+            .segments[at] = fitted(part)
         } else if what < 58 {
             part.angle = part.angle + (a - 0.5) * 1.5
-            child.segments[at] = part
+            .segments[at] = part
         } else if what < 70 {
             // Mostly to a kind the body knows how to make already; now and then to any, which is how new kinds come.
             let like = (b * count as f32) as usize % count
             part.kind = if a < INVENTION { LEAF + (b * KINDS as f32) as u32 % KINDS } else if like < SEGMENTS {
-                child.segments[like].kind
+                .segments[like].kind
             } else { part.kind }
-            child.segments[at] = fitted(part)
+            .segments[at] = fitted(part)
         } else if what < 76 {
             if at > 0 { part.mirror = 1 - part.mirror }
-            child.segments[at] = part
+            .segments[at] = part
         } else if what < 90 {
             // A copy of it, grown from it: how bodies come to have more parts, each then free to change.
             if count < SEGMENTS {
@@ -305,13 +258,139 @@ impl Genome {
                     part.length = if part.kind == WHIP || part.kind == FEELER { NEW_THREAD } else { SMALLEST }
                     part.width = 0.0
                 }
-                child.segments[count] = fitted(part)
+                .segments[count] = fitted(part)
             }
         } else if count > 1 {
             // The last is lost: nothing grows from it.
             let last = count - 1
-            if last < SEGMENTS { child.segments[last] = NOTHING }
+            if last < SEGMENTS { .segments[last] = NOTHING }
         }
-        child
+    }
+}
+
+/// The first creature's nerves only say "go on": a muscle, once there's one, pushes, and a mouth bites.
+pub fn first_wire(k: usize) -> f32 = if k >= DECIDING && k < DECIDING + DECISIONS { 0.5 } else { 0.0 }
+
+/// Where nerve `k` comes from, a sense or after those a cell.
+fn heard_by(k: usize) -> usize = if k < DECIDING { k / MEMORY } else { (k - DECIDING) / DECISIONS }
+
+/// Which nerves a child of two has from the other parent.
+@Copy
+pub struct Crossing {
+    coins: u32
+    /// Of eyes, feelers and brains: whether only one of the parents has any, and whether that's the other.
+    one: [bool; 3]
+    its: [bool; 3]
+}
+
+impl Crossing {
+    pub fn of(mother: &Genome, other: &Genome, random: &mut Random) -> Crossing {
+        let its = [other.has(EYE), other.has(FEELER), other.has(BRAIN)]
+        Crossing {
+            coins: random.next_u32()
+            one: [mother.has(EYE) != its[0], mother.has(FEELER) != its[1], mother.has(BRAIN) != its[2]]
+            its
+        }
+    }
+
+    /// Whether nerve `k` is the other's. All that one sense does comes from one of them, from the one who has the part for it
+    /// if only one does. A brain's wiring comes as a whole: what one's cells say means nothing to the other's.
+    pub fn takes(&self, k: usize) -> bool {
+        let from = heard_by(k)
+        let brain = k < DECIDING || from >= SENSES
+        if brain && .one[2] { return .its[2] }
+        let by = if brain { EMPTY } else { organ(from) }
+        if by == EYE && .one[0] { return .its[0] }
+        if by == FEELER && .one[1] { return .its[1] }
+        (.coins >> (if brain { SENSES } else { from }) as u32 & 1) == 1
+    }
+}
+
+/// How a child's nerves differ from those it was given.
+@Copy
+pub struct Rewiring {
+    seed: u32
+    /// How many cells it has, and how many of those aren't new.
+    has: usize
+    kept: usize
+    /// Whether it has eyes and feelers, not for the first time.
+    sees: bool
+    feels: bool
+    /// The three nerves that change, `WIRES` for none, by how much, and whether they're cut.
+    at: [usize; 3]
+    by: [f32; 3]
+    cut: [bool; 3]
+    /// The sense of a first eye that steers, 0 for none, and how strongly.
+    eyed: usize
+    eye: f32
+    /// Whether it has a first feeler, and how strongly that steers by side and by how much it feels.
+    felt: bool
+    side: f32
+    much: f32
+}
+
+impl Rewiring {
+    /// From `before`, the genes it was given, to `child`, those it has.
+    pub fn of(before: &Genome, child: &Genome, mutation: bool, random: &mut Random) -> Rewiring {
+        let has = child.cells()
+        let mut new = Rewiring {
+            seed: random.next_u32()
+            has
+            kept: before.cells().min(has)
+            sees: before.has(EYE) && child.has(EYE)
+            feels: before.has(FEELER) && child.has(FEELER)
+            at: [WIRES; 3]
+            by: [0.0; 3]
+            cut: [false; 3]
+            eyed: 0
+            eye: (random.next() - 0.5) * 3.0
+            felt: child.has(FEELER) && !before.has(FEELER)
+            side: (random.next() - 0.5) * 3.0
+            much: (random.next() - 0.5) * 6.0
+        }
+        if child.has(EYE) && !before.has(EYE) { new.eyed = if random.chance(0.5) { 6 } else { 9 } }
+        if mutation && random.chance(REWIRE_CHANCE) {
+            for n in 0..3 {
+                // One it has, or could have.
+                let from = random.below((SENSES + has) as u32) as usize
+                let to = random.below((has + DECISIONS) as u32) as usize
+                new.at[n] = if to < has { remembering(from, to) } else { deciding(from, to - has) }
+                new.by[n] = (random.next() - 0.5) * 1.6
+                new.cut[n] = random.chance(0.15)
+            }
+        }
+        new
+    }
+
+    /// Nerve `k`, that was as strong as `was`.
+    pub fn wire(&self, k: usize, was: f32) -> f32 {
+        let mut now = was
+        for n in 0..3 {
+            if .at[n] == k { now = if .cut[n] { 0.0 } else { (now + .by[n]).clamp(-STRONGEST, STRONGEST) } }
+        }
+        let from = heard_by(k)
+        let to = if k < DECIDING { k % MEMORY } else { (k - DECIDING) % DECISIONS }
+        let into_cell = k < DECIDING
+        let by = organ(from)
+        let there = by == EMPTY || by == EYE && .sees || by == FEELER && .feels
+        // Nerves from a part that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
+        if !there || from >= SENSES + .kept || into_cell && to >= .kept { now = 0.0 }
+        // A new cell listens to a few at random, itself perhaps, and tells one decision what it makes of it.
+        if into_cell && to >= .kept && to < .has && from < SENSES + .has && there {
+            let mut random = Random::new(.seed, k as u32)
+            if random.chance(3.0 / (SENSES + .has) as f32) { now = (random.next() - 0.5) * 3.0 }
+        }
+        if !into_cell && from >= SENSES + .kept && from < SENSES + .has {
+            let mut random = Random::new(.seed, (WIRES + from) as u32)
+            if random.below(DECISIONS as u32) as usize == to { now = (random.next() - 0.5) * 2.0 }
+        }
+        if into_cell { return now }
+        // A first eye is wired to the muscles of both sides, one to work harder as the other works less, by the side on which
+        // it's lighter or something is. It's chance whether that turns the body toward it or away.
+        if .eyed != 0 && from == .eyed && to < 2 { now = if to == 0 { .eye } else { -.eye } }
+        // A first feeler's goes there too, and how strongly it feels makes both sides work harder, or less.
+        if .felt && from == 13 && to < 2 { now = if to == 0 { .side } else { -.side } }
+        if .felt && from == 12 && to < 2 { now = .much }
+        now
     }
 }

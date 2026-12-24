@@ -1,15 +1,15 @@
 @draft file
-//! A brain at work, drawn: what the followed creature hears on the left, what it keeps in mind in the middle, what it
+//! A brain at work, drawn: what the followed creature hears on the left, its brain's cells in the middle, what it
 //! decides on the right, and what goes along each nerve between them.
 use som::gpu
 use wgpu
 
 @const WIDE: usize = 320
-@const HIGH: usize = 560
+@const HIGH: usize = 504
 /// The picture is this big in the panel, in points, and each thing heard has a row this high.
 pub @const BRAIN_WIDE: f32 = 160.0
-pub @const BRAIN_HIGH: f32 = 280.0
-pub @const HEARD_ROW: f32 = 280.0 / 18.0
+pub @const BRAIN_HIGH: f32 = 252.0
+pub @const HEARD_ROW: f32 = 18.0
 
 /// A nerve from one place to another: `signal` is what goes along it now, urging on above 0 and holding back below, and
 /// `strength` how strong it is whether or not anything does.
@@ -28,12 +28,14 @@ struct Knot {
     now: f32
 }
 
-@const NERVES: usize = 128
+@const NERVES: usize = 390
 @const KNOTS: usize = 32
 
 /// Where things are in the picture, in points.
 fn heard_at(from: usize) -> Vec2 = vec2(6.0, (from as f32 + 0.5) * HEARD_ROW)
-fn kept_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE * 0.55, BRAIN_HIGH * (0.56 + 0.13 * to as f32))
+fn kept_at(to: usize) -> Vec2 = {
+    vec2(BRAIN_WIDE * (if to % 2 == 0 { 0.44 } else { 0.68 }), BRAIN_HIGH * (0.08 + 0.076 * ((to * 5) % 12) as f32))
+}
 pub fn decided_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE - 6.0, BRAIN_HIGH * (0.2 + 0.3 * to as f32))
 
 pub struct BrainView {
@@ -50,33 +52,33 @@ impl BrainView {
     }
 
     /// Draws the brain of `p`, which senses `senses`, at `time` in seconds.
-    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, p: &Portrait, senses: Senses, time: f32) {
+    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, p: &Portrait, wires: &[f32; 390], senses: Senses, time: f32) {
         let memory = p.act.memory
-        let thought = think(&p.genome.wires, senses, memory)
+        let cells = cells_of(p.traits.brain)
+        let thought = think(wires, 0, senses, memory, cells)
         let mut nerves: List<Nerve> = List::with_capacity(NERVES)
         let mut knots: List<Knot> = List::with_capacity(KNOTS)
-        for from in 0..HEARS {
+        for from in 0..(SENSES + cells) {
             let told = if from < SENSES { senses.values[from] } else { memory[from - SENSES] }
-            knots.push(Knot { at: heard_at(from), now: told })
-            for to in 0..MEMORY {
-                let wire = p.genome.wires[remembering(from, to)]
-                if wire != 0.0 {
-                    nerves.push(
-                        Nerve { from: heard_at(from), to: kept_at(to), signal: told * wire, strength: wire.abs() }
-                    )
+            let start = if from < SENSES { heard_at(from) } else { kept_at(from - SENSES) }
+            if from < SENSES { knots.push(Knot { at: start, now: told }) }
+            for to in 0..cells {
+                let wire = wires[remembering(from, to)]
+                // One that a cell has to itself has nowhere to go.
+                if wire != 0.0 && from != SENSES + to {
+                    nerves.push(Nerve { from: start, to: kept_at(to), signal: told * wire, strength: wire.abs() })
                 }
             }
-            // What's decided goes by what has just been made of the memories, so those nerves start there.
+            // What's decided goes by what the cells have just made of it.
             let said = if from < SENSES { told } else { thought.memory[from - SENSES] }
-            let start = if from < SENSES { heard_at(from) } else { kept_at(from - SENSES) }
             for to in 0..DECISIONS {
-                let wire = p.genome.wires[deciding(from, to)]
+                let wire = wires[deciding(from, to)]
                 if wire != 0.0 {
                     nerves.push(Nerve { from: start, to: decided_at(to), signal: said * wire, strength: wire.abs() })
                 }
             }
         }
-        for to in 0..MEMORY { knots.push(Knot { at: kept_at(to), now: thought.memory[to] }) }
+        for to in 0..cells { knots.push(Knot { at: kept_at(to), now: thought.memory[to] }) }
         for decided, to in [thought.right, thought.left, if thought.bite > 0.0 { 1.0 } else { 0.0 }] {
             knots.push(Knot { at: decided_at(to), now: decided })
         }

@@ -15,12 +15,25 @@ pub struct Act {
     /// How hard its muscles push, 0 to 1.
     pub right: f32
     pub left: f32
-    pub memory: [f32; 4]
+    pub memory: [f32; 12]
     /// The creature it looks at, and 1; 0 for none.
     pub watched: u32
 }
 
-pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 4], watched: 0 }
+pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 12], watched: 0 }
+
+/// Where nerves are kept: in the world's buffer, or taken out of it.
+trait Nerves {
+    pub fn wire(&self, at: usize) -> f32
+}
+
+impl Nerves for gpu::Buffer<f32> {
+    fn wire(&self, at: usize) -> f32 = .clamped(at)
+}
+
+impl Nerves for [f32; 390] {
+    fn wire(&self, at: usize) -> f32 = .get(at) else 0.0
+}
 
 /// A brain's decisions: how hard to push right and left, and whether to bite, and its new memory.
 @Copy
@@ -28,17 +41,23 @@ pub struct Thought {
     pub right: f32
     pub left: f32
     pub bite: f32
-    pub memory: [f32; 4]
+    pub memory: [f32; 12]
 }
 
-pub fn think(wires: &[f32; 126], senses: Senses, memory: [f32; 4]) -> Thought {
-    let mut told = [0.0; 18]
+/// `memory` is what each cell said last, of which there are `cells`; with none there are only reflexes.
+/// Its nerves are those in `nerves` from `first` on.
+pub fn think<N: Nerves>(nerves: &N, first: usize, senses: Senses, memory: [f32; 12], cells: usize) -> Thought {
+    let mut told = [0.0; 26]
     for i in 0..SENSES { told[i] = senses.values[i] }
-    for i in 0..MEMORY { told[SENSES + i] = memory[i] }
-    let mut kept = [0.0; 4]
+    for i in 0..MEMORY { if i < cells { told[SENSES + i] = memory[i] } }
+    let mut kept = [0.0; 12]
     for to in 0..MEMORY {
+        break if to >= cells
         let mut sum = 0.0
-        for from in 0..HEARS { sum += told[from] * wires[from * MEMORY + to] }
+        for from in 0..HEARS {
+            break if from >= SENSES + cells
+            sum += told[from] * nerves.wire(first + remembering(from, to))
+        }
         kept[to] = sum.clamp(-1.0, 1.0)
     }
     // Decided by what's sensed and what's just been made of it.
@@ -46,7 +65,10 @@ pub fn think(wires: &[f32; 126], senses: Senses, memory: [f32; 4]) -> Thought {
     let mut decided = [0.0; 3]
     for to in 0..DECISIONS {
         let mut sum = 0.0
-        for from in 0..HEARS { sum += told[from] * wires[DECIDING + from * DECISIONS + to] }
+        for from in 0..HEARS {
+            break if from >= SENSES + cells
+            sum += told[from] * nerves.wire(first + deciding(from, to))
+        }
         decided[to] = sum
     }
     Thought { right: decided[0].clamp(0.0, 1.0), left: decided[1].clamp(0.0, 1.0), bite: decided[2], memory: kept }

@@ -1,8 +1,8 @@
 //! Evolution in a sea, watched in a window. With `EVOLVE_TICKS=20000` it runs without one, says how things went, and
 //! `EVOLVE_SHOT=sea.png` then saves pictures. `EVOLVE_SAVE=file` keeps the world it ends with, and `EVOLVE_LOAD=file` goes on
 //! from one, with or without a window. `EVOLVE_SEED=2` is another world, and in one with `EVOLVE_BLIND=1` eyes tell nothing, with
-//! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, and with
-//! `EVOLVE_AIRLESS=1` oxygen does nothing.
+//! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, with
+//! `EVOLVE_AIRLESS=1` oxygen does nothing, and with `EVOLVE_MINDLESS=1` brains don't.
 use som::c
 use som::io
 use wgpu
@@ -27,6 +27,7 @@ pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
         touch: number("EVOLVE_NUMB", 0) == 0
         mixing: number("EVOLVE_ALONE", 0) == 0
         air: number("EVOLVE_AIRLESS", 0) == 0
+        mind: number("EVOLVE_MINDLESS", 0) == 0
     }
     let path: string? = io::get_env("EVOLVE_LOAD")
     if path { return open_world(gpu, path, rules) else e => @fail "{e}" }

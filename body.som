@@ -6,8 +6,8 @@ pub @const DENSITY: f32 = 8192.0
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
 /// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
-@const UPKEEP: [f32; 11] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0]
-@const BRAIN_UPKEEP: f32 = 0.05
+@const UPKEEP: [f32; 12] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0, 14.0]
+@const NERVE_UPKEEP: f32 = 0.05
 /// How hard a unit of muscle pushes.
 @const PUSH: f32 = 0.5
 /// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
@@ -42,6 +42,7 @@ pub struct Traits {
     pub feeler: f32
     pub gill: f32
     pub fin: f32
+    pub brain: f32
     pub area: f32
     /// Its area, with armour counted twice: what it takes to build, in units of `DENSITY`.
     pub weight: f32
@@ -134,8 +135,8 @@ impl Traits {
 }
 
 impl Shape {
-    pub fn traits(&self, brain: f32) -> Traits {
-        let mut areas = [0.0; 11]
+    pub fn traits(&self, nerves: f32) -> Traits {
+        let mut areas = [0.0; 12]
         let mut t = Traits {
             leaf: 0.0
             absorber: 0.0
@@ -147,10 +148,11 @@ impl Shape {
             feeler: 0.0
             gill: 0.0
             fin: 0.0
+            brain: 0.0
             force: 0.0
             area: 0.0
             weight: 0.0
-            upkeep: brain * BRAIN_UPKEEP
+            upkeep: nerves * NERVE_UPKEEP
             reach: 0.0
             drag: vec2(0.5, 0.5)
             spin_drag: 0.5
@@ -162,7 +164,7 @@ impl Shape {
         for i in 0..SEGMENTS {
             let p = .parts[i]
             break if p.kind == EMPTY
-            let kind = (p.kind as usize).min(10)
+            let kind = (p.kind as usize).min(11)
             let along = p.to - p.from
             let length = along.length
             let width = p.radius * 2.0
@@ -207,6 +209,7 @@ impl Shape {
         t.feeler = areas[8]
         t.gill = areas[9]
         t.fin = areas[10]
+        t.brain = areas[11]
         t.weight = t.area + t.armour
         t
     }

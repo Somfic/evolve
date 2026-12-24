@@ -29,6 +29,7 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         feeler: 0.0
         gill: 0.0
         fin: 0.0
+        brain: 0.0
         force: 0.0
         area: 0.0
         weight: 0.0
@@ -42,7 +43,7 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         turn_right: 0.0
     }
     act: STILL
-    genome: Genome { segments: [NOTHING; 16], wires: [0.0; 126] }
+    genome: Genome { segments: [NOTHING; 16] }
 }
 
 impl Portrait {
@@ -61,6 +62,16 @@ impl Portrait {
         let mut read = [NO_PORTRAIT]
         gpu.read(&*room, &mut read)
         read[0]
+    }
+
+    /// The nerves of the creature in `slot`, waiting for the GPU.
+    pub fn wires(gpu: &mut wgpu::Gpu, life: &Life, slot: u32) -> [f32; 390] {
+        let from = life.wires
+        let mut room: gpu::Buffer<f32> = gpu.buffer(WIRES)
+        gpu.fill(&mut room, (k) => from.clamped(slot as usize * WIRES + k))
+        let mut read = [0.0; 390]
+        gpu.read(&room, &mut read)
+        read
     }
 
     /// The parts of its diet from light, the dead and the living, together 1.
@@ -104,12 +115,16 @@ impl Portrait {
             " Its gills take oxygen from the water, so that swimming costs it less."
         } else { "" }
         let steady = if .swims && .traits.fin > 0.0 { " Fins hold it to its course." } else { "" }
+        let cells = cells_of(.traits.brain)
+        let mind = if !.thinks { "" } else if cells == 0 { " It has no brain, only reflexes." } else {
+            " Its brain has {cells} {if cells == 1 { "cell" } else { "cells" }}."
+        }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
             " Of its children, {(mixes * 100.0).round()}% have genes of one like it near too, if there is one."
         }
-        "{food} {way}{wary}{steady}{breath}{guard}{mixing}"
+        "{food} {way}{wary}{steady}{breath}{mind}{guard}{mixing}"
     }
 
     /// What it's doing this moment.
@@ -138,7 +153,8 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     7 => ("Whip", "Moves a small body cheaply")
     8 => ("Feeler", "Feels others swimming near")
     9 => ("Gill", "Breathes oxygen, to swim for less")
-    _ => ("Fin", "Holds its course, and turns faster")
+    10 => ("Fin", "Holds its course, and turns faster")
+    _ => ("Brain", "Thinks: more of it has more cells")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -156,13 +172,13 @@ impl Specimens {
         let mut traits: List<Traits> = List::empty()
         let mut parts: List<Part> = List::empty()
         let mut acts: List<Act> = List::empty()
-        for kind in 1..11 {
+        for kind in 1..12 {
             let mut genome = Genome::luca()
             let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else if kind == 7 {
                 (2.4, 0.12)
             } else if kind == 8 { (1.8, 0.15) } else if kind == 9 { (1.7, 0.9) } else if kind == 10 {
                 (1.4, 1.3)
-            } else { (1.3, 1.5) }
+            } else if kind == 11 { (0.9, 1.4) } else { (1.3, 1.5) }
             genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
             let shape = genome.grown()
             for part in shape.parts { parts.push(part) }
@@ -177,7 +193,7 @@ impl Specimens {
         seen.acts = gpu.upload(acts.as_slice())
         let mut pictures: List<gpu::Texture> = List::empty()
         let mut handles: List<usize> = List::empty()
-        for _ in 0..10 {
+        for _ in 0..11 {
             let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
             handles.push(ui.image_of(picture))
             pictures.push(picture)
@@ -324,6 +340,7 @@ pub struct Panels {
     /// Its slot.
     pub slot: u32
     pub followed: Portrait?
+    pub wires: [f32; 390]
     /// What it perceives, and the creature it sees, if it does.
     pub perceived: Perceived
     pub noticed: Portrait
@@ -532,7 +549,7 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     bar(ctx, "Energy", p.creature.energy as f32 / (p.traits.area * size * 8192.0).max(1.0), vec3(0.95, 0.85, 0.35))
     bar(ctx, "Grown", size, vec3(0.45, 0.70, 0.95))
     cui_separator(ctx)
-    genome(ctx, &p.genome)
+    genome(ctx, &p.genome, &shown.wires)
     cui_separator(ctx)
     family(ctx, tree, species)
     cui_separator(ctx)
@@ -553,17 +570,17 @@ fn thoughts(ctx: Ctx, shown: &Panels) {
         "Its brain"
         13.0
         FAINT
-        "What it hears is on the left, what it keeps in mind in the middle, what it decides on the right. A nerve lights up as something goes along it: green urges on, red holds back. Grey ones are quiet now."
+        "What it hears is on the left, its brain's cells in the middle, what it decides on the right. A line straight from left to right is a reflex. A nerve lights up as something goes along it: green urges on, red holds back. Grey ones are quiet now."
     )
     row(ctx, 4.0)
     let mut names: CuiBox = zeroed()
     names.width = fixed(66.0)
     cui_column_begin(ctx, &names)
-    for from in 0..HEARS {
+    for from in 0..SENSES {
         let mut line: CuiBox = zeroed()
         line.height = fixed(HEARD_ROW)
         cui_box_begin(ctx, &line)
-        let told = if from < SENSES { shown.perceived.senses.values[from] } else { 0.0 }
+        let told = shown.perceived.senses.values[from]
         say(ctx, heard_short(from), 10.5, if told.abs() > 0.05 { PLAIN } else { FAINT })
         cui_box_end(ctx)
     }
@@ -691,7 +708,7 @@ fn family(ctx: Ctx, tree: &Taxonomy, species: u32) {
 }
 
 /// Its genome: a block for each gene of the body, and a square for each wire of the brain.
-fn genome(ctx: Ctx, genome: &Genome) {
+fn genome(ctx: Ctx, genome: &Genome, wires: &[f32; 390]) {
     titled(
         ctx
         "Its genome"
@@ -732,15 +749,17 @@ fn genome(ctx: Ctx, genome: &Genome) {
     }
     cui_box_end(ctx)
     // What each decides, over all that it hears.
-    for to in 0..(DECISIONS + MEMORY) {
+    let cells = genome.cells()
+    let side = (228.0 / (SENSES + cells) as f32 - 2.0).min(10.0)
+    for to in 0..(DECISIONS + cells) {
         row(ctx, 2.0)
         let mut label: CuiBox = zeroed()
         label.width = fixed(64.0)
         cui_box_begin(ctx, &label)
         say(ctx, capital(decided(to)), 11.0, FAINT)
         cui_box_end(ctx)
-        for from in 0..(SENSES + MEMORY) {
-            let wire = wire_of(genome, from, to)
+        for from in 0..(SENSES + cells) {
+            let wire = wire_of(wires, from, to)
             let strength = (wire.abs() / 2.0).min(1.0)
             let colour = if strength < 0.02 { painted(1.0, 1.0, 1.0, 0.06) } else if wire > 0.0 {
                 painted(0.35, 0.85, 0.55, 0.15 + 0.85 * strength)
@@ -749,7 +768,7 @@ fn genome(ctx: Ctx, genome: &Genome) {
             let tip = if strength < 0.02 { "{capital(heard(from))}: no effect on \"{decided(to)}\"" } else {
                 "{capital(heard(from))}: {much}{if wire > 0.0 { "urges on" } else { "holds back" }} \"{decided(to)}\""
             }
-            hinted(ctx, (100 + to * 32 + from) as i32, 10.0, 10.0, 2.0, colour, tip)
+            hinted(ctx, (100 + to * 32 + from) as i32, side, 10.0, 2.0, colour, tip)
         }
         cui_box_end(ctx)
     }

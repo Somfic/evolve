@@ -4,7 +4,7 @@ use som::gpu
 use som::io
 use wgpu
 
-@const KIND_NAMES: [string; 11] = [
+@const KIND_NAMES: [string; 12] = [
     "none"
     "leaf"
     "absorber"
@@ -16,9 +16,10 @@ use wgpu
     "feeler"
     "gill"
     "fin"
+    "brain"
 ]
-/// What a brain hears, in the order of its wires: senses, then memories.
-@const HEARD: [string; 18] = [
+/// What a brain hears, in the order of its wires: senses, before its cells.
+@const HEARD: [string; 14] = [
     "always"
     "energy"
     "light"
@@ -33,13 +34,9 @@ use wgpu
     "how big what it sees is"
     "how strongly it feels a swimmer"
     "the swimmer it feels being to its right"
-    "memory 1"
-    "memory 2"
-    "memory 3"
-    "memory 4"
 ]
 /// The same in a word or two.
-@const HEARD_SHORT: [string; 18] = [
+@const HEARD_SHORT: [string; 14] = [
     "always on"
     "energy"
     "light"
@@ -54,28 +51,24 @@ use wgpu
     "sees big"
     "feels one"
     "feels right"
-    "memory 1"
-    "memory 2"
-    "memory 3"
-    "memory 4"
 ]
-@const DECIDED: [string; 7] = ["push right", "push left", "bite", "memory 1", "memory 2", "memory 3", "memory 4"]
+@const DECIDED: [string; 3] = ["push right", "push left", "bite"]
 
 pub fn kind_name(kind: u32) -> string = "{KIND_NAMES[kind as usize]}"
-pub fn heard(from: usize) -> string = "{HEARD[from]}"
+pub fn heard(from: usize) -> string = if from < SENSES { "{HEARD[from]}" } else { "cell {from - SENSES + 1}" }
 pub fn heard_short(from: usize) -> string = "{HEARD_SHORT[from]}"
-pub fn decided(to: usize) -> string = "{DECIDED[to]}"
+pub fn decided(to: usize) -> string = if to < DECISIONS { "{DECIDED[to]}" } else { "cell {to - DECISIONS + 1}" }
 
 /// The wire from what's `heard` to what's `decided`.
-pub fn wire_of(genome: &Genome, from: usize, to: usize) -> f32 {
-    genome.wires[if to < DECISIONS { deciding(from, to) } else { remembering(from, to - DECISIONS) }]
+pub fn wire_of(wires: &[f32; 390], from: usize, to: usize) -> f32 {
+    wires[if to < DECISIONS { deciding(from, to) } else { remembering(from, to - DECISIONS) }]
 }
 
 /// Two decimals are plenty.
 fn short(x: f32) -> f32 = (x * 100.0).round() / 100.0
 
 /// Everything about `p`, as JSON. No name has a quote in it.
-fn as_json(p: &Portrait, species: u32, tree: &Taxonomy, tick: u32) -> string {
+fn as_json(p: &Portrait, wires: &[f32; 390], species: u32, tree: &Taxonomy, tick: u32) -> string {
     let mut family = ""
     for g, rank in tree.ranks_of(species) {
         family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups.as_slice()[g as usize].name}\""
@@ -91,25 +84,33 @@ fn as_json(p: &Portrait, species: u32, tree: &Taxonomy, tick: u32) -> string {
         body = "{body}{if i == 0 { "" } else { ",\n" }}    {{ \"kind\": \"{kind_name(part.kind)}\", \"from\": [{short(part.from.x)}, {short(part.from.y)}], \"to\": [{short(part.to.x)}, {short(part.to.y)}], \"radius\": {short(part.radius)} }}"
     }
     let mut brain = ""
-    for to in 0..(DECISIONS + MEMORY) {
-        let mut wires = ""
-        for from in 0..(SENSES + MEMORY) {
-            let wire = wire_of(&p.genome, from, to)
+    let cells = p.genome.cells()
+    for to in 0..(DECISIONS + cells) {
+        let mut said = ""
+        for from in 0..(SENSES + cells) {
+            let wire = wire_of(wires, from, to)
             continue if wire.abs() < 0.005
-            wires = "{wires}{if wires.len == 0 { "" } else { ", " }}\"{heard(from)}\": {short(wire)}"
+            said = "{said}{if said.len == 0 { "" } else { ", " }}\"{heard(from)}\": {short(wire)}"
         }
-        brain = "{brain}{if to == 0 { "" } else { ",\n" }}    \"{decided(to)}\": {{ {wires} }}"
+        brain = "{brain}{if to == 0 { "" } else { ",\n" }}    \"{decided(to)}\": {{ {said} }}"
     }
     let diet = p.diet()
-    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"parents\": {if p.creature.other != 0 { 2 } else { 1 }},\n  \"mixes_genes\": {short(p.genome.mixes)},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
+    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"parents\": {if p.creature.other != 0 { 2 } else { 1 }},\n  \"mixes_genes\": {short(p.genome.mixes)},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain_cells\": {cells},\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
 }
 
 /// Writes the creature in `slot` to a `.json` and a `.png` of one name, which it gives.
-pub fn export(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, p: &Portrait, slot: u32) -> string!{
+pub fn export(
+    gpu: &mut wgpu::Gpu
+    life: &Life
+    tree: &Taxonomy
+    p: &Portrait
+    wires: &[f32; 390]
+    slot: u32
+) -> string!{
     let species = tree.species_of(&p.creature, slot, life.tick)
     let called = tree.groups.as_slice()[species as usize].name.replace(" ", "-")
     let name = "{small(called)}-{life.tick}-{slot}"
-    io::File::write("{name}.json", as_json(p, species, tree, life.tick))?
+    io::File::write("{name}.json", as_json(p, wires, species, tree, life.tick))?
 
     // Whole and unhurt, facing right.
     let mut c = p.creature

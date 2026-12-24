@@ -10,6 +10,38 @@ fn run(life: &mut Life, gpu: &mut wgpu::Gpu, ticks: u32) {
     for _ in 0..ticks { life.step(gpu) }
 }
 
+/// All that a creature inherits, handed down here as a birth does.
+@Copy
+struct Heir {
+    genome: Genome
+    wires: [f32; 390]
+}
+
+impl Heir {
+    fn first() -> Heir {
+        let mut wires = [0.0; 390]
+        for k in 0..WIRES { wires[k] = first_wire(k) }
+        Heir { genome: Genome::luca(), wires }
+    }
+
+    fn child(&self, random: &mut Random) -> Heir {
+        let genome = .genome.mutated(random)
+        let rewiring = Rewiring::of(&.genome, &genome, true, random)
+        let mut wires = .wires
+        for k in 0..WIRES { wires[k] = rewiring.wire(k, wires[k]) }
+        Heir { genome, wires }
+    }
+
+    fn child_with(&self, other: &Heir, random: &mut Random) -> Heir {
+        let crossing = Crossing::of(&.genome, &other.genome, random)
+        let genome = .genome.mixed(&other.genome, random)
+        let rewiring = Rewiring::of(&genome, &genome, false, random)
+        let mut wires = .wires
+        for k in 0..WIRES { wires[k] = rewiring.wire(k, if crossing.takes(k) { other.wires[k] } else { wires[k] }) }
+        Heir { genome, wires }
+    }
+}
+
 @test
 fn matter_is_never_made_or_lost() {
     let mut gpu = wgpu::Gpu::headless()
@@ -57,20 +89,21 @@ fn the_same_seed_gives_the_same_world() {
 @test
 fn mutants_are_whole() {
     let mut random = Random::new(5)
-    let mut genome = Genome::luca()
+    let mut heir = Heir::first()
     for _ in 0..20000 {
-        genome = genome.mutated(&mut random)
+        heir = heir.child(&mut random)
+        let genome = heir.genome
         let count = genome.count()
         assert(count >= 1 && count <= SEGMENTS, "it has a body")
         for part, i in genome.segments {
             assert((part.kind != EMPTY) == (i < count), "segments are kept together")
             assert(i == 0 || i >= count || (part.parent as usize) < i, "each grows from an earlier one")
         }
-        assert(genome.grown().traits(genome.brain()).area > 0.0, "and it has a size")
+        assert(genome.grown().traits(genome.nerves).area > 0.0, "and it has a size")
         for from in 0..SENSES {
             for to in 0..DECISIONS {
                 assert(
-                    organ(from) == EMPTY || genome.has(organ(from)) || genome.wires[deciding(from, to)] == 0.0
+                    organ(from) == EMPTY || genome.has(organ(from)) || heir.wires[deciding(from, to)] == 0.0
                     "no eye, no nerve from it"
                 )
             }
@@ -152,13 +185,13 @@ fn a_blind_world_is_another_world() {
     let eye = Segment { kind: EYE, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
     let fin = Segment { kind: MUSCLE, parent: 0, angle: 2.5, length: 1.0, width: 0.5, mirror: 1 }
     let mut seer = cell_with(&[eye, fin])
-    seer.wires[deciding(9, 0)] = 2.0
     let seers = gpu.upload(&[seer])
     for life in [&mut a, &mut b] {
         gpu.fill(&mut life.genomes, (_i) => seers.clamped(0))
+        gpu.fill(&mut life.wires, (k) => if k % WIRES == deciding(9, 0) { 2.0 } else { first_wire(k % WIRES) })
         gpu.fill(&mut life.traits, (_i) => {
             let genome = seers.clamped(0)
-            genome.grown().traits(genome.brain())
+            genome.grown().traits(genome.nerves)
         })
         gpu.fill(&mut life.parts, (i) => {
             let shape = seers.clamped(0).grown()
@@ -219,7 +252,7 @@ fn a_feeler_feels_swimmers_and_not_drifters() {
         gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
         gpu.fill(&mut life.traits, (_i) => {
             let genome = body.clamped(0)
-            genome.grown().traits(genome.brain())
+            genome.grown().traits(genome.nerves)
         })
         gpu.fill(&mut life.parts, (i) => {
             let shape = body.clamped(0).grown()
@@ -266,22 +299,25 @@ fn a_child_of_two_can_have_what_each_has() {
     whipped.segments[1] = Segment { kind: WHIP, parent: 0, angle: 3.0, length: 1.0, width: 0.1, mirror: 0, id: 11 }
     let mut feeling = Genome::luca()
     feeling.segments[1] = Segment { kind: FEELER, parent: 0, angle: 0.0, length: 1.0, width: 0.1, mirror: 0, id: 13 }
-    feeling.wires[deciding(12, 0)] = 2.0
     assert(whipped.suits(&feeling), "they share their first gene")
     let mut random = Random::new(4)
+    let whipped = Heir { genome: whipped, ..Heir::first() }
+    let mut feeling = Heir { genome: feeling, ..Heir::first() }
+    feeling.wires[deciding(12, 0)] = 2.0
     let mut both: u32 = 0
     for _ in 0..1000 {
-        let child = whipped.mixed(&feeling, &mut random)
+        let heir = whipped.child_with(&feeling, &mut random)
+        let child = heir.genome
         assert(child.segments[0].kind == root.kind, "what both have it has")
         if child.has(WHIP) && child.has(FEELER) {
             both += 1
-            assert(child.wires[deciding(12, 0)] == 2.0, "a feeler comes with its nerves")
+            assert(heir.wires[deciding(12, 0)] == 2.0, "a feeler comes with its nerves")
         }
     }
     assert(both > 200 && both < 300, "a quarter have both: {both}")
     let mut leaf = Genome::luca()
     leaf.segments[0].kind = LEAF
-    assert(!whipped.suits(&leaf), "too unlike")
+    assert(!whipped.genome.suits(&leaf), "too unlike")
 }
 
 @test
@@ -373,6 +409,44 @@ fn eyes_stay_on_one_of_two() {
 }
 
 @test
+fn a_brain_has_as_many_cells_as_it_has_room_for() {
+    let mut random = Random::new(31)
+    let mut heir = Heir::first()
+    let mut brainy: u32 = 0
+    for _ in 0..30000 {
+        heir = heir.child(&mut random)
+        let cells = heir.genome.cells()
+        if cells > 0 { brainy += 1 }
+        for from in 0..HEARS {
+            for cell in cells..MEMORY {
+                assert(heir.wires[remembering(from, cell)] == 0.0, "nothing goes to a cell it lacks")
+                assert(heir.wires[remembering(SENSES + cell, from % MEMORY)] == 0.0, "nor comes from one")
+                assert(heir.wires[deciding(SENSES + cell, from % DECISIONS)] == 0.0, "nor does one decide")
+            }
+        }
+    }
+    assert(brainy > 100, "brains come about: {brainy}")
+}
+
+@test
+fn a_cell_remembers_and_a_reflex_does_not() {
+    let mut wires: [f32; 390] = [0.0; 390]
+    // It hears pain, and itself, and pushes right.
+    wires[remembering(7, 0)] = 1.0
+    wires[remembering(SENSES, 0)] = 0.9
+    wires[deciding(SENSES, 0)] = 1.0
+    wires[deciding(7, 1)] = 1.0
+    let mut hurt = Senses { values: [0.0; 14] }
+    let calm = hurt
+    hurt.values[7] = 1.0
+    let first = think(&wires, 0, hurt, [0.0; 12], 1)
+    let then = think(&wires, 0, calm, first.memory, 1)
+    assert(first.left == 1.0 && then.left == 0.0, "a reflex is over at once")
+    assert(then.right > 0.8, "a cell still knows: {then.right}")
+    assert(think(&wires, 0, hurt, [0.0; 12], 0).right == 0.0, "but not where there's no brain")
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()
@@ -453,10 +527,11 @@ fn a_first_eye_steers_either_way() {
     let mut toward: u32 = 0
     let mut away: u32 = 0
     for _ in 0..200000 {
-        let child = Genome::luca().mutated(&mut random)
+        let heir = Heir::first().child(&mut random)
+        let child = heir.genome
         continue if !child.has(EYE)
         for from in [6, 9] {
-            let (right, left) = (child.wires[deciding(from, 0)], child.wires[deciding(from, 1)])
+            let (right, left) = (heir.wires[deciding(from, 0)], heir.wires[deciding(from, 1)])
             assert(right == -left, "one side works harder as the other works less")
             if right > 0.0 { toward += 1 }
             if right < 0.0 { away += 1 }

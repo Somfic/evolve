@@ -30,7 +30,7 @@ pub @const FOUNDERS: usize = 512
 @const BREATH: f32 = 120.0
 @const SPARED: f32 = 0.7
 /// Oxygen harms what isn't made for it: how much more upkeep a body has in water full of it. One that's for a tenth part gill
-/// or more has none of that.
+/// or more has none of that, nor one that's for a quarter leaf: what makes oxygen has to live with it.
 @const POISON: f32 = 0.25
 /// Energy a unit of body area can keep.
 @const STORE: f32 = 8192.0
@@ -180,7 +180,11 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
     let effort = got.effort * EFFORT
     let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
-    let harm = traits.upkeep * size * POISON * got.air * (1.0 - (traits.gill / traits.area.max(0.01) * 10.0).min(1.0))
+    let harm = traits.upkeep
+        * size
+        * POISON
+        * got.air
+        * (1.0 - ((traits.gill * 10.0 + traits.leaf * 4.0) / traits.area.max(0.01)).min(1.0))
     let spent = (traits.upkeep * size + harm + effort - spared).ceil() as u32 + got.nutrient
     let held = c.energy + gained
     let most = (traits.area * size * STORE) as u32
@@ -249,6 +253,8 @@ pub struct Life {
     pub creatures: gpu::Buffer<Creature>
     next: gpu::Buffer<Creature>
     pub genomes: gpu::Buffer<Genome>
+    /// Each creature's `WIRES` nerves, one after another.
+    pub wires: gpu::Buffer<f32>
     pub traits: gpu::Buffer<Traits>
     /// Each creature's 16 parts, one after another.
     pub parts: gpu::Buffer<Part>
@@ -260,6 +266,8 @@ pub struct Life {
     thinking: gpu::Atomic<u32>
     /// The parent, and 1, that has claimed each empty slot; 0 for none.
     claims: gpu::Atomic<u32>
+    /// The slot of the other parent, and 1, of each child as it's born; 0 for none.
+    others: gpu::Atomic<u32>
     leaf_asked: gpu::Atomic<u32>
     nutrient_asked: gpu::Atomic<u32>
     detritus_asked: gpu::Atomic<u32>
@@ -286,6 +294,8 @@ pub struct Rules {
     pub sight: bool = true
     /// The same for feelers.
     pub touch: bool = true
+    /// Whether brains do anything; without, there are only reflexes. They cost as much.
+    pub mind: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
     pub mixing: bool = true
     /// Whether oxygen does anything, good or bad. Leaves make it all the same.
@@ -546,6 +556,7 @@ impl Life {
             creatures: gpu.buffer(SLOTS)
             next: gpu.buffer(SLOTS)
             genomes: gpu.buffer(SLOTS)
+            wires: gpu.buffer(SLOTS * WIRES)
             traits: gpu.buffer(SLOTS)
             parts: gpu.buffer(SLOTS * SEGMENTS)
             where_: Whereabouts {
@@ -560,6 +571,7 @@ impl Life {
             thinkers: gpu.atomics(SLOTS)
             thinking: gpu.atomics(1)
             claims: gpu.atomics(SLOTS)
+            others: gpu.atomics(SLOTS)
             leaf_asked: gpu.atomics(CELLS)
             nutrient_asked: gpu.atomics(CELLS)
             detritus_asked: gpu.atomics(CELLS)
@@ -573,9 +585,10 @@ impl Life {
         }
         let luca = gpu.upload(&[Genome::luca()])
         gpu.fill(&mut life.genomes, (_i) => luca.clamped(0))
+        gpu.fill(&mut life.wires, (k) => first_wire(k % WIRES))
         gpu.fill(&mut life.traits, (_i) => {
             let genome = luca.clamped(0)
-            genome.grown().traits(genome.brain())
+            genome.grown().traits(genome.nerves)
         })
         gpu.fill(&mut life.parts, (i) => {
             let shape = luca.clamped(0).grown()
@@ -733,7 +746,7 @@ impl Life {
         gpu.fill(&mut .next_acts, (_i) => STILL)
 
         // They look round, think, and bite what their mouths touch.
-        let (genomes, before) = (.genomes, .acts)
+        let (wires, before) = (.wires, .acts)
         let (thinkers, thinking) = (.thinkers.plain(), .thinking.plain())
         let acts = .next_acts.scattered()
         gpu.each(SLOTS, (n) => {
@@ -745,9 +758,9 @@ impl Life {
             let mut last = before.clamped(i)
             // What the slot's last creature had in mind isn't its own.
             if c.born + 1 >= tick { last = STILL }
-            let wires = genomes.clamped(i).wires
             let perceived = sensed(&around, i, c, body, last.watched, tick, rules)
-            let thought = think(&wires, perceived.senses, last.memory)
+            let cells = if rules.mind { cells_of(body.brain) } else { 0 }
+            let thought = think(&wires, i * WIRES, perceived.senses, last.memory, cells)
             let mut act = Act {
                 target: 0
                 bite: 0
@@ -783,18 +796,58 @@ impl Life {
             }
         })
 
+        // Each child's genome: its parent's, mixed with another's, then changed a little. Apart from the rest, as the driver
+        // takes ages to compile them all as one.
+        let claimed = .claims.plain()
+        let genomes = .genomes.scattered()
+        let wires = .wires.scattered()
+        let others = .others
+        let nearby = Nearby { creatures: now, starts: .where_.starts, near: .where_.near }
+        gpu.each(SLOTS, (i) => {
+            let by = claimed.clamped(i)
+            if by == 0 || now.clamped(i).matter > 0 { return }
+            let parent_slot = (by - 1) as usize
+            let mut random = Random::new(i as u32, tick, seed ^ 7919)
+            let mut genome = genomes.clamped(parent_slot)
+            let mut crossing = Crossing::of(&genome, &genome, &mut random)
+            let mut other: u32 = 0
+            if mixing && genome.mixes > 0.0 && random.chance(genome.mixes) {
+                other = partner(&nearby, &genomes, parent_slot, &genome, tick)
+                if other != 0 {
+                    let its = genomes.clamped((other - 1) as usize)
+                    crossing = Crossing::of(&genome, &its, &mut random)
+                    genome = genome.mixed(&its, &mut random)
+                }
+            }
+            let given = genome
+            if mutation { genome = genome.mutated(&mut random) }
+            let rewiring = Rewiring::of(&given, &genome, mutation, &mut random)
+            let mut strength = 0.0
+            for k in 0..WIRES {
+                let from = if other != 0 && crossing.takes(k) { (other - 1) as usize } else { parent_slot }
+                let wire = rewiring.wire(k, wires.clamped(from * WIRES + k))
+                strength += wire.abs()
+                let at = i * WIRES + k
+                if at < wires.len { wires.set(at, wire) }
+            }
+            genome.nerves = strength
+            if i < genomes.len && i < others.len {
+                genomes.set(i, genome)
+                others.set(i, other)
+            }
+        })
+        let others = .others.plain()
+        let genomes = .genomes
+
         // Everyone gets their share, lives a tick, and dies, splits or is born.
         let leaf_total = .leaf_asked.plain()
         let nutrient_total = .nutrient_asked.plain()
         let detritus_total = .detritus_asked.plain()
         let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
         let (oxygen, oxygen_change) = (.water.oxygen.plain(), .water.oxygen_change)
-        let claimed = .claims.plain()
         let taken_from = .bitten.plain()
-        let genomes = .genomes.scattered()
         let traits = .traits.scattered()
         let parts = .parts.scattered()
-        let nearby = Nearby { creatures: now, starts: .where_.starts, near: .where_.near }
         let era = tick % ERA == 0
         let deaths = .deaths
         gpu.fill(&mut .next, (i) => {
@@ -804,21 +857,11 @@ impl Life {
                 if by == 0 { return NOBODY }
                 let parent_slot = (by - 1) as usize
                 let parent = now.clamped(parent_slot)
-                let mut random = Random::new(i as u32, tick, seed ^ 7919)
-                let mut genome = genomes.clamped(parent_slot)
-                let mut other: u32 = 0
-                if mixing && genome.mixes > 0.0 && random.chance(genome.mixes) {
-                    other = partner(&nearby, &genomes, parent_slot, &genome, tick)
-                    if other != 0 {
-                        let its = genomes.clamped((other - 1) as usize)
-                        genome = genome.mixed(&its, &mut random)
-                    }
-                }
-                if mutation { genome = genome.mutated(&mut random) }
+                let mut random = Random::new(i as u32, tick, seed ^ 4177)
+                let genome = genomes.clamped(i)
                 let shape = genome.grown()
-                if i < genomes.len && i < traits.len {
-                    genomes.set(i, genome)
-                    traits.set(i, shape.traits(genome.brain()))
+                if i < traits.len {
+                    traits.set(i, shape.traits(genome.nerves))
                 }
                 for k in 0..SEGMENTS {
                     let at = i * SEGMENTS + k
@@ -835,7 +878,7 @@ impl Life {
                 child.parent_born = parent.born
                 child.ancestor = if era { by - 1 } else { parent.ancestor }
                 child.generation = parent.generation + 1
-                child.other = other
+                child.other = others.clamped(i)
                 child.diet = parent.diet
                 return child
             }
@@ -940,7 +983,7 @@ impl Life {
         gpu.clear(&mut .counts)
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
-            if c.matter > 0 && counts.len >= 32 {
+            if c.matter > 0 && counts.len >= 40 {
                 let body = traits.clamped(i)
                 counts.add(0, 1)
                 counts.add(1, c.matter)
@@ -960,6 +1003,11 @@ impl Life {
                     if body.swims() { counts.add(30, 1) }
                 }
                 if body.fin > 0.0 && body.swims() { counts.add(31, 1) }
+                if body.brain > 0.0 {
+                    counts.add(32, 1)
+                    counts.add(33, cells_of(body.brain) as u32)
+                    if body.swims() || body.mouth > 0.0 { counts.add(34, 1) }
+                }
                 if body.swims() {
                     counts.add(21, 1)
                     if body.mouth <= 0.0 { counts.add(24, 1) }
@@ -986,14 +1034,14 @@ impl Life {
             }
         })
         gpu.each(CELLS, (i) => {
-            if counts.len >= 32 {
+            if counts.len >= 40 {
                 counts.add(12, nutrient.clamped(i))
                 counts.add(13, detritus.clamped(i))
                 counts.add(27, oxygen.clamped(i).min(AIRY))
                 counts.add(28, iron.clamped(i) / 16)
             }
         })
-        let mut n = [0 as u32; 32]
+        let mut n = [0 as u32; 40]
         gpu.read(&.counts.plain(), &mut n)
         let mut died = [0 as u32; 6]
         gpu.read(&.deaths.plain(), &mut died)
@@ -1017,6 +1065,9 @@ impl Life {
             gills: n[29]
             swim_with_gills: n[30]
             finned: n[31]
+            brains: n[32]
+            cells: n[33] as f32 / n[32].max(1) as f32
+            minds: n[34]
             swimming_prey: n[24]
             eyes: n[7]
             armoured: n[8]
@@ -1036,7 +1087,7 @@ impl Life {
     }
 }
 
-@const COUNTS: usize = 32
+@const COUNTS: usize = 40
 
 /// How much there is of everything. All the matter there is fits a `u32`, so every part of it does.
 @Copy
@@ -1059,6 +1110,10 @@ pub struct Census {
     pub swim_with_gills: u32
     /// How many that swim have fins.
     pub finned: u32
+    /// How many have a brain, how many cells those have, and how many of them have something to decide.
+    pub brains: u32
+    pub cells: f32
+    pub minds: u32
     /// How many swim, by muscle or whip, and how many of those have no mouth.
     pub swimmers: u32
     pub swimming_prey: u32
@@ -1102,7 +1157,7 @@ impl Census {
 
     /// How much oxygen there is, and who uses it.
     pub fn air(&self) -> string {
-        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}"
+        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}"
     }
 
     /// How those that swim are.

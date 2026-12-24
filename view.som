@@ -309,6 +309,9 @@ pub fn watch() {
     let mut one: gpu::Buffer<Portrait> = gpu.buffer(1)
     let mut followed: u32? = none
     let mut last = NO_PORTRAIT
+    // Its nerves, and whose they are.
+    let mut wires = [0.0; 390]
+    let mut wired: (u32, u32) = (0, 0)
     let mut sensing: gpu::Buffer<Perceived> = gpu.buffer(1)
     let mut noticed = NO_PORTRAIT
     let mut felt = NO_PORTRAIT
@@ -381,6 +384,13 @@ pub fn watch() {
                 camera.middle = wrapped(now.creature.pos - now.creature.moved * behind)
             }
         }
+        if followed {
+            let whose = (followed + 1, last.creature.born)
+            if whose != wired {
+                wires = Portrait::wires(&mut gpu, &life, followed)
+                wired = whose
+            }
+        }
         let (middle, pixel) = (camera.middle, camera.pixel(size))
         let ring = if followed { followed + 1 } else { 0 }
         let mut seen = Seen::of(&life, behind, ring)
@@ -391,7 +401,7 @@ pub fn watch() {
             seen.from = middle
             seen.heading = last.creature.heading - last.creature.spun * behind
             seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
-            brain.draw(&mut gpu, &last, seen.perceived.senses, seen.time)
+            brain.draw(&mut gpu, &last, &wires, seen.perceived.senses, seen.time)
             if seen.perceived.felt != 0 {
                 felt = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.felt - 1)
             }
@@ -418,6 +428,7 @@ pub fn watch() {
             legend
             slot: if followed { followed } else { 0 }
             followed: if followed { last } else { none }
+            wires
             perceived: seen.perceived
             noticed
             felt
@@ -437,7 +448,7 @@ pub fn watch() {
         if answer.export && followed != none {
             note = "Exported"
             let slot = followed else 0
-            let name = export(&mut gpu, &life, &tree, &last, slot) else e => "nothing: {e}"
+            let name = export(&mut gpu, &life, &tree, &last, &wires, slot) else e => "nothing: {e}"
             note = "Exported {name}"
         }
         if answer.tree_turned { view.open = !view.open }
