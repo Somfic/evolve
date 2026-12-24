@@ -26,12 +26,10 @@ pub @const FOUNDERS: usize = 512
 /// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
 @const EFFORT: f32 = 48.0
 /// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
-/// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost.
+/// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost, and is no use to what
+/// doesn't swim.
 @const BREATH: f32 = 120.0
 @const SPARED: f32 = 0.7
-/// Oxygen harms what isn't made for it: how much more upkeep a body has in water full of it. One that's for a tenth part gill
-/// or more has none of that, nor one that's for a quarter leaf: what makes oxygen has to live with it.
-@const POISON: f32 = 0.25
 /// Energy a unit of body area can keep.
 @const STORE: f32 = 8192.0
 /// The chance of dying each tick whatever happens.
@@ -180,12 +178,7 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
     let effort = got.effort * EFFORT
     let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
-    let harm = traits.upkeep
-        * size
-        * POISON
-        * got.air
-        * (1.0 - ((traits.gill * 10.0 + traits.leaf * 4.0) / traits.area.max(0.01)).min(1.0))
-    let spent = (traits.upkeep * size + harm + effort - spared).ceil() as u32 + got.nutrient
+    let spent = (traits.upkeep * size + effort - spared).ceil() as u32 + got.nutrient
     let held = c.energy + gained
     let most = (traits.area * size * STORE) as u32
     Day {
@@ -298,7 +291,7 @@ pub struct Rules {
     pub mind: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
     pub mixing: bool = true
-    /// Whether oxygen does anything, good or bad. Leaves make it all the same.
+    /// Whether oxygen does anything. Leaves make it all the same.
     pub air: bool = true
 }
 

@@ -28,6 +28,11 @@ fn grain(p: Vec2, salt: u32) -> f32 {
     at(0.0, 0.0).mix(at(1.0, 0.0), ease.x).mix(at(0.0, 1.0).mix(at(1.0, 1.0), ease.x), ease.y)
 }
 
+/// How far aside a tail is drawn, `far` along it from 0 to 1 and a bit, working `effort` hard.
+fn wave_of(kind: u32, far: f32, length: f32, effort: f32, time: f32) -> f32 = if kind == MUSCLE {
+    (far * 4.0 - time * 0.45).sin() * far * length * (0.05 + 0.25 * effort)
+} else { (far * 9.0 - time * 0.9).sin() * far.min(0.5) * length * (0.06 + 0.24 * effort) }
+
 /// Whether a place on a gill is on one of its threads, 0 to 1: they lie side by side, slant outward, and sway.
 fn thread_of(x: f32, y: f32, radius: f32, time: f32) -> f32 {
     let r = radius.max(0.05)
@@ -68,7 +73,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
     for k in 0..SEGMENTS {
         let part = seen.parts.clamped(i * SEGMENTS + k)
         break if part.kind == EMPTY
-        let from = part.from * scale
+        let mut from = part.from * scale
         let along = part.to * scale - from
         let length = along.length.max(0.001)
         // Threads are drawn a little thicker than they are, to be seen.
@@ -79,19 +84,26 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         }
         let ahead = along / length
         let side = vec2(-ahead.y, ahead.x)
+        if part.kind == FIN {
+            // One at the end of a tail goes along with it.
+            for m in 0..SEGMENTS {
+                let tail = seen.parts.clamped(i * SEGMENTS + m)
+                break if tail.kind == EMPTY
+                if (tail.kind == MUSCLE || tail.kind == WHIP) && tail.to.x == part.from.x && tail.to.y == part.from.y {
+                    let its = (tail.to - tail.from) * scale
+                    let long = its.length.max(0.001)
+                    let aside = wave_of(tail.kind, 1.0, long, (act.left + act.right) * 0.5, time)
+                    from = from + vec2(-its.y, its.x) * (aside / long)
+                    break
+                }
+            }
+        }
         let q = inside - from
         let x = q.dot(ahead)
         let mut y = q.dot(side)
-        if part.kind == MUSCLE {
+        if part.kind == MUSCLE || part.kind == WHIP {
             // A wave running down it, as big as it's working hard.
-            let effort = (act.left + act.right) * 0.5
-            let far = (x / length).clamp(0.0, 1.2)
-            y -= (far * 4.0 - time * 0.45).sin() * far * length * (0.05 + 0.25 * effort)
-        }
-        if part.kind == WHIP {
-            let far = (x / length).clamp(0.0, 1.2)
-            let effort = (act.left + act.right) * 0.5
-            y -= (far * 9.0 - time * 0.9).sin() * far.min(0.5) * length * (0.06 + 0.24 * effort)
+            y -= wave_of(part.kind, (x / length).clamp(0.0, 1.2), length, (act.left + act.right) * 0.5, time)
         }
         let s = (x / length).clamp(0.0, 1.0)
         let off = vec2(x - s * length, y)

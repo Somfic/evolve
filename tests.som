@@ -357,17 +357,48 @@ fn some_come_to_mix_genes() {
 }
 
 @test
-fn oxygen_harms_or_helps() {
+fn oxygen_helps_only_those_with_gills_that_swim() {
     let tail = Segment { kind: MUSCLE, parent: 0, angle: f32::PI, length: 2.0, width: 0.8, mirror: 0 }
     let gill = Segment { kind: GILL, parent: 0, angle: 0.0, length: 1.0, width: 0.4, mirror: 0 }
     let c = Creature { matter: 4000000, energy: 20000, ..NOBODY }
-    let left = (parts: &[Segment], air: f32) => {
+    let left = (parts: &[Segment], air: f32, hard: f32) => {
         let t = cell_with(parts).grown().traits(0.0)
-        lived(c, t, Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: t.force, air }).energy
+        lived(
+            c
+            t
+            Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: t.force * hard, air }
+        ).energy
     }
-    assert(left(&[tail], 1.0) < left(&[tail], 0.0), "without gills it's a poison")
-    assert(left(&[tail, gill], 1.0) > left(&[tail, gill], 0.0), "with them it spares energy")
-    assert(left(&[tail, gill], 1.0) < c.energy, "but gives none")
+    assert(left(&[tail], 1.0, 1.0) == left(&[tail], 0.0, 1.0), "nothing without gills")
+    assert(left(&[tail, gill], 1.0, 1.0) > left(&[tail, gill], 0.0, 1.0), "with them it spares energy")
+    assert(left(&[tail, gill], 1.0, 0.0) == left(&[tail, gill], 0.0, 0.0), "but none while it's still")
+    assert(left(&[tail, gill], 1.0, 1.0) < c.energy, "and it gives none")
+}
+
+@test
+fn a_fin_on_a_tail_makes_it_push_harder() {
+    let fin = Segment { kind: FIN, parent: 1, angle: 0.0, length: 0.8, width: 0.8, mirror: 0 }
+    for kind in [MUSCLE, WHIP] {
+        let tail = Segment {
+            kind
+            parent: 0
+            angle: f32::PI
+            length: 2.0
+            width: if kind == WHIP { 0.1 } else { 0.8 }
+            mirror: 0
+        }
+        let bare = cell_with(&[tail]).grown().traits(0.0)
+        let finned = cell_with(&[tail, fin]).grown().traits(0.0)
+        let elsewhere = cell_with(&[tail, Segment { parent: 0, ..fin }]).grown().traits(0.0)
+        let push = (t: Traits) => (t.push_right + t.push_left).length
+        assert(push(finned) > push(bare) * 1.5, "on its end it helps: {push(bare)}, {push(finned)}")
+        assert(push(finned) <= push(bare) * 2.001, "but no more than twice")
+        assert((finned.force - bare.force).abs() < 0.0001, "for the same energy")
+        assert((push(elsewhere) - push(bare)).abs() < 0.0001, "elsewhere it doesn't")
+        let speed = (t: Traits) => (t.push_right + t.push_left).length / t.drag.x
+        assert(speed(finned) > speed(bare), "and it's faster")
+        assert(kind != WHIP || speed(finned) < LASH, "a whip is never faster than it beats")
+    }
 }
 
 @test

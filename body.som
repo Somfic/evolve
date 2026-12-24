@@ -14,6 +14,11 @@ pub @const REACH: f32 = 8.0
 /// body no faster than that, and one with much drag hardly at all.
 @const GRIP: f32 = 0.6
 pub @const LASH: f32 = 0.3
+/// How much harder a muscle or whip pushes with a fin at its end, as a fish's tail does: this times how big the fin is next to
+/// it, up to twice as hard. It takes no more energy: to push more water back more slowly wastes less. On a whip it holds on
+/// to more water, but beats it back no faster.
+@const TAIL_FIN: f32 = 2.0
+@const MOST_FIN: f32 = 1.0
 /// How much of a push goes sideways when a muscle in the middle of a body, a tail, works on one side only.
 @const BEND: f32 = 0.4
 
@@ -51,7 +56,8 @@ pub struct Traits {
     /// How the water holds it back, going forward and sideways, and turning.
     pub drag: Vec2
     pub spin_drag: f32
-    /// How hard all its muscles and whips push together, whichever way: what moving costs goes by this, the same for both.
+    /// How hard all its muscles and whips push together, whichever way, but for what fins at their ends add: what moving costs
+    /// goes by this, the same for both.
     pub force: f32
     /// How its right and left muscles push it, and turn it.
     pub push_left: Vec2
@@ -135,6 +141,18 @@ impl Traits {
 }
 
 impl Shape {
+    /// How much fin grows from `end`.
+    fn fins_at(&self, end: Vec2) -> f32 {
+        let mut area = 0.0
+        for p in .parts {
+            break if p.kind == EMPTY
+            if p.kind == FIN && p.from.x == end.x && p.from.y == end.y {
+                area += (p.to - p.from).length * p.radius * 2.0
+            }
+        }
+        area
+    }
+
     pub fn traits(&self, nerves: f32) -> Traits {
         let mut areas = [0.0; 12]
         let mut t = Traits {
@@ -180,10 +198,11 @@ impl Shape {
             t.spin_drag += area * (middle.dot(middle) + length * length / 12.0)
             if p.kind == MUSCLE || p.kind == WHIP {
                 // It beats against the water at its far end, which pushes the body the other way.
-                let grip = if p.kind == WHIP { length * GRIP } else { 0.0 }
+                let more = 1.0 + (.fins_at(p.to) / area.max(0.001) * TAIL_FIN).min(MOST_FIN)
+                let grip = if p.kind == WHIP { length * GRIP * more } else { 0.0 }
                 t.drag = t.drag + vec2(way.x.abs(), way.y.abs()) * grip
-                let force = if p.kind == WHIP { grip * LASH } else { area * PUSH }
-                t.force += force
+                let force = if p.kind == WHIP { grip * LASH } else { area * PUSH * more }
+                t.force += force / more
                 let push = way * -force
                 let turn = middle.x * push.y - middle.y * push.x
                 let right = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }

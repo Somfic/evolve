@@ -324,7 +324,6 @@ pub fn watch() {
     while window.frame() {
         gpu.frame(&window)
         if window.pressed(sdl::Key::Space) { paused = !paused }
-        if window.pressed(sdl::Key::Escape) { break }
         if window.pressed(sdl::Key::L) { legend = !legend }
         if window.pressed(sdl::Key::W) { wakes = !wakes }
         if window.pressed(sdl::Key::T) { view.open = !view.open }
