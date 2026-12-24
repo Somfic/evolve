@@ -1158,7 +1158,7 @@ impl Life {
             let it = Near {
                 pos: c.pos
                 slot
-                wake: wake_of(c, body, acts.clamped(slot as usize))
+                wake: if c.dead > 0 { 0.0 } else { wake_of(c, body, acts.clamped(slot as usize)) }
                 // The dead are in nobody's way.
                 wide: if c.dead > 0 { 0.0 } else { room_of(c, body) }
                 matter: c.matter as f32
@@ -1179,6 +1179,12 @@ impl Life {
         nutrient: .water.nutrient.plain()
         detritus: .water.detritus.plain()
         places: .water.places
+    }
+
+    /// Waits until the GPU is done with all ticks so far.
+    pub fn wait(&self, gpu: &mut wgpu::Gpu) {
+        let mut one = [0 as u32]
+        gpu.read(&.lasting.plain(), &mut one)
     }
 
     /// What the creature in `slot` senses, which it acts on in the next tick. Waits for the GPU.
@@ -1244,7 +1250,8 @@ impl Life {
         let around = .around()
         let wires = .wires
         let (thinkers, thinking) = (.thinkers.plain(), .thinking.plain())
-        // Who has nothing to decide keeps still from when it's born: what was in its slot is wiped as it dies.
+        // Who has nothing to decide keeps still from when it's born: what was in its slot is wiped then. Not as it dies, when those
+        // that hold on to it still look at what it did.
         let acts = .acts.scattered()
         gpu.each(SLOTS, (n) => {
             if n as u32 >= thinking.clamped(0) { return }
@@ -1297,7 +1304,8 @@ impl Life {
                 if to < born.len { born.set(to, cradle(i, tick, seed) as u32) }
             }
             let act = acts.clamped(i)
-            if act.target != 0 {
+            // One that died last tick bites no more, though what it did still stands.
+            if act.target != 0 && now.clamped(i).dead == 0 {
                 let j = (act.target - 1) as usize
                 let got = (act.bite as f32 * share_of(now.clamped(j).matter, asked_of.clamped(j))) as u32
                 if j < bitten.len { bitten.add(j, got) }
@@ -1433,6 +1441,7 @@ impl Life {
                 let mut random = Random::new(i as u32, tick, seed ^ 4177)
                 let genome = genomes.clamped(i)
                 let shape = genome.grown()
+                if i < acts.len { acts.set(i, STILL) }
                 if i < traits.len {
                     traits.set(i, shape.traits(genome.nerves))
                 }
@@ -1474,6 +1483,7 @@ impl Life {
             let body = traits.clamped(i)
             // The dead only sink, lie, are eaten and crumble.
             if c.dead > 0 {
+                if i < acts.len { acts.set(i, STILL) }
                 let left = c.matter - taken_from.clamped(i).min(c.matter)
                 let place = place_at(&places, c.pos)
                 let crumbs = left / CRUMBLES + 1
@@ -1646,7 +1656,6 @@ impl Life {
                 oxygen_change.add(cell, (got.light * LIGHT_YIELD) as i32 - day.breathed as i32)
             }
             if whole {
-                if i < acts.len { acts.set(i, STILL) }
                 let mut body = left
                 body.matter = day.matter
                 body.energy = day.energy
@@ -1664,7 +1673,6 @@ impl Life {
                 return
             }
             if dies {
-                if i < acts.len { acts.set(i, STILL) }
                 if i < next.len { next.set(i, NOBODY) }
                 if leavers.len > 0 {
                     let to = leavers.add(0, 1) as usize
