@@ -96,6 +96,9 @@ pub @const SUNLIT: usize = 11520
 @const VENTING: f32 = 120.0
 /// How fast hot water rises over a vent. What's dead doesn't sink through it.
 @const UPDRAFT: f32 = 0.15
+/// How deep the plain is that the deeps are filled up to, and how far down it is from one ledge of a slope to the next.
+@const PLAIN_AT: f32 = 880.0
+@const LEDGES: f32 = 88.0
 /// How fast the current goes in its middle.
 @const RUSH: f32 = 0.25
 
@@ -109,7 +112,7 @@ fn shelf_of(seed: u32) -> f32 {
 }
 
 /// How far down the floor of the sea of `seed` is at `x`: a shelf in the light, two mountains, and deeps between them.
-fn floor_at(x: f32, seed: u32) -> f32 {
+fn floor_at(x: f32, seed: u32, ledges: bool = true) -> f32 {
     let turn = f32::PI * 2.0 / SIZE
     let shelf = shelf_of(seed)
     let mut random = Random::new(seed, 32)
@@ -127,7 +130,12 @@ fn floor_at(x: f32, seed: u32) -> f32 {
     let rough = 13.0 * (x * turn * 7.0 + a).sin()
         + 7.0 * (x * turn * 17.0 + b).sin()
         + 2.5 * (x * turn * 41.0 + c).sin()
-    DEEPEST - high + rough
+    // The slopes go down in steps, and the deeps are filled up to a plain.
+    let slope = DEEPEST - high
+    let steps = slope + (if ledges { 12.5 } else { 0.0 }) * (slope * f32::PI * 2.0 / LEDGES).sin()
+    let plain = PLAIN_AT + 9.0 * (x * turn * 5.0 + b).sin() + 4.0 * (x * turn * 13.0 + a).sin()
+    let deep = (steps + rough * 0.6).smoothstep(PLAIN_AT - 60.0, PLAIN_AT + 20.0)
+    (steps + rough * 0.6).mix(plain, deep).min(plain + 6.0)
 }
 
 /// Where vent `k` is: the deepest there is about there.
@@ -152,6 +160,10 @@ fn made_at(pos: Vec2, seed: u32) -> Place {
     let steep = (floor_at(pos.x + 2.0, seed) - floor_at(pos.x - 2.0, seed)) / 4.0
     // How far above the floor it is, square to it.
     let above = (floor_at(pos.x, seed) - pos.y) / (1.0 + steep * steep).sqrt()
+    // The same without its ledges, for what lies further in.
+    let slant = (floor_at(pos.x + 4.0, seed, false) - floor_at(pos.x - 4.0, seed, false)) / 8.0
+    let within = (floor_at(pos.x, seed, false) - pos.y) / (1.0 + slant * slant).sqrt()
+    let above = if above < -4.0 { above.min(-4.0).max(within.min(-4.0)) } else { above }
     let mut place = Place {
         rock: above
         light: 0.0
@@ -164,14 +176,14 @@ fn made_at(pos: Vec2, seed: u32) -> Place {
     }
     place.light = (1.1 * (-pos.y / CLARITY).exp() - 0.04).max(0.0)
     // Here and there a tunnel winds through the rock, not far under it, and dark a little way in.
-    if above < 4.0 && above > -110.0 {
+    if within < 4.0 && within > -110.0 {
         let winding = (pos.x * turn * 5.0 + a + 1.7 * (pos.y * 0.017).sin()).sin() + (pos.y * 0.031 + b).sin()
         let some = (pos.x * turn * 4.0 + b).sin() + (pos.y * 0.012 + a).cos()
-        let tunnel = (8.0 - winding.abs() / 0.045).min((some - 0.1) * 60.0).min((above + 110.0) * 0.5)
+        let tunnel = (8.0 - winding.abs() / 0.045).min((some - 0.1) * 60.0).min((within + 110.0) * 0.5)
         place.rock = above.max(tunnel)
-        if above < -4.0 && place.rock > 0.0 { place.cave = 1.0 }
+        if within < -4.0 && place.rock > 0.0 { place.cave = 1.0 }
     }
-    place.light = place.light * (above.min(0.0) / 12.0).exp()
+    place.light = place.light * (within.min(0.0) / 12.0).exp()
     // The reef: pillars side by side on the shelf, with narrow ways between them. Elsewhere a boulder lies here and there.
     let on_shelf = 1.0 - across_to(shelf, pos.x).abs().smoothstep(125.0, 190.0)
     place.reef = on_shelf * (1.0 - above.smoothstep(60.0, 85.0)) * above.smoothstep(-10.0, 0.0)

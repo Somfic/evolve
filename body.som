@@ -13,7 +13,7 @@ pub @const REACH: f32 = 8.0
 @const PART_UPKEEP: f32 = 0.4
 @const NERVE_UPKEEP: f32 = 0.05
 /// How hard a unit of muscle pushes.
-@const PUSH: f32 = 0.5
+pub @const PUSH: f32 = 0.5
 /// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
 /// body no faster than that, and one with much drag hardly at all.
 @const GRASP: f32 = 0.6
@@ -59,6 +59,9 @@ pub struct Traits {
     pub foot: Vec2
     pub hand: Vec2
     pub grips: f32
+    /// How many legs it has, muscles with a grip at the end, and where their feet are, all added up.
+    pub legs: f32
+    pub stance: Vec2
     /// How hard water lifts all of it, and that times how far each part is from its middle: what turns the light side up.
     pub lift: f32
     pub heave: Vec2
@@ -155,6 +158,15 @@ impl Traits {
 }
 
 impl Shape {
+    /// Whether a muscle ends at `start`, where another part begins.
+    fn on_muscle(&self, start: Vec2) -> bool {
+        for p in .parts {
+            break if p.kind == EMPTY
+            if p.kind == MUSCLE && p.to.x == start.x && p.to.y == start.y { return true }
+        }
+        false
+    }
+
     /// How much fin grows from `end`.
     fn fins_at(&self, end: Vec2) -> f32 {
         let mut area = 0.0
@@ -187,6 +199,8 @@ impl Shape {
             foot: vec2(0.0, 0.0)
             hand: vec2(0.0, 0.0)
             grips: 0.0
+            legs: 0.0
+            stance: vec2(0.0, 0.0)
             lift: 0.0
             heave: vec2(0.0, 0.0)
             force: 0.0
@@ -214,7 +228,11 @@ impl Shape {
             areas[kind] = areas[kind] + area
             t.area += area
             // The first grip is what it holds on with, and the second, if there is one, what another can hold on to.
-            if p.kind == GRIP {
+            if p.kind == GRIP && .on_muscle(p.from) {
+                // One at the end of a muscle is a foot: the two are a leg.
+                t.legs += 1.0
+                t.stance = t.stance + p.to
+            } else if p.kind == GRIP {
                 if t.grips == 0.0 {
                     t.holdfast = area
                     t.foot = p.to

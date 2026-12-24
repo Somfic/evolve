@@ -129,7 +129,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         }
         let ahead = along / length
         let side = vec2(-ahead.y, ahead.x)
-        if part.kind == FIN {
+        if part.kind == FIN || part.kind == GRIP {
             // One at the end of a tail goes along with it.
             for m in 0..SEGMENTS {
                 let tail = seen.parts.clamped(i * SEGMENTS + m)

@@ -893,6 +893,62 @@ fn the_big_dead_sink_whole_and_crumble() {
 }
 
 @test
+fn legs_walk_along_rock() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut went = [0.0; 2]
+    for legged, k in [false, true] {
+        let mut life = Life::new(&mut gpu, 1, Rules { mutation: false, disease: false })
+        let leg = Segment { kind: MUSCLE, parent: 0, angle: 1.5, length: 0.9, width: 0.4, mirror: 0 }
+        let foot = Segment {
+            kind: if legged { GRIP } else { ARMOUR }
+            parent: 1
+            angle: 0.0
+            length: 0.4
+            width: 0.4
+            mirror: 0
+        }
+        let mut beast = cell_with(&[leg, foot, Segment { angle: 1.7, ..leg }, Segment { parent: 3, ..foot }])
+        beast.segments[0].kind = MOUTH
+        let body = gpu.upload(&[beast])
+        gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
+        gpu.fill(&mut life.wires, (k) => first_wire(k % WIRES))
+        gpu.fill(&mut life.traits, (_i) => body.clamped(0).grown().traits(1.5))
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = body.clamped(0).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        let places = life.water.places
+        let mut began: gpu::Buffer<Creature> = gpu.buffer(100)
+        gpu.fill(&mut began, (i) => {
+            let mut at = vec2(i as f32 * 10.0 + 5.0, 5.0)
+            for _ in 0..4000 { if place_at(&places, at).rock > 1.6 { at.y += 0.25 } }
+            Creature { pos: at, matter: 14000, energy: 30000, parent: 9, parent_born: 99, born: i as u32, ..NOBODY }
+        })
+        let start = began
+        gpu.fill(&mut life.creatures, (i) => if i < 100 { start.clamped(i) } else { NOBODY })
+        life.find(&mut gpu)
+        run(&mut life, &mut gpu, 100)
+        let creatures = life.creatures
+        let mut sums: gpu::Atomic<u32> = gpu.atomics(3)
+        gpu.clear(&mut sums)
+        gpu.each(100, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter > 0 && c.dead == 0 && sums.len > 2 {
+                sums.add(0, 1)
+                sums.add(1, (way_to(start.clamped(i).pos, c.pos).length * 100.0) as u32)
+                if place_at(&places, c.pos).rock < 4.0 { sums.add(2, 1) }
+            }
+        })
+        let mut n = [0 as u32; 3]
+        gpu.read(&sums.plain(), &mut n)
+        assert(n[0] > 50, "{n[0]} are alive")
+        went[k] = n[1] as f32 / n[0] as f32 / 100.0
+        if legged { assert(n[2] * 10 > n[0] * 7, "they keep to the rock: {n[2]} of {n[0]}") }
+    }
+    assert(went[1] > went[0] * 1.6, "legs went {went[1]}, without feet {went[0]}")
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()
