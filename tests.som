@@ -906,6 +906,16 @@ fn the_hungry_spare_energy_when_still() {
 }
 
 @test
+fn the_big_need_fresh_water() {
+    let tiny = fresh(0.1, 0.0)
+    assert(tiny > 0.9 && fresh(6.0, 0.0) < 0.3, "still water feeds the tiny, not the big")
+    assert(fresh(6.0, 0.05) > fresh(6.0, 0.02) && fresh(6.0, 1.0) == 1.0, "moving helps, up to all there is")
+    let body = Genome::luca().grown().traits(0.0)
+    let still = Creature { matter: (body.weight * DENSITY) as u32, energy: 4000, ..NOBODY }
+    assert(wants(Creature { passing: 0.1, ..still }, body).detritus > wants(still, body).detritus, "it takes up more")
+}
+
+@test
 fn legs_walk_along_rock() {
     let mut gpu = wgpu::Gpu::headless()
     let mut went = [0.0; 2]

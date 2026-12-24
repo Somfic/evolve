@@ -14,6 +14,9 @@ pub @const FOUNDERS: usize = 1024
 /// Uptake for each unit of area, a tick.
 @const NUTRIENT_RATE: f32 = 40.0
 @const DETRITUS_RATE: f32 = 40.0
+/// A still body of this area soaks up half of what it could, and one that water passes this fast all of it.
+@const STALE: f32 = 1.5
+@const BRISK: f32 = 0.08
 /// What a unit of holdfast that grips draws out of what lies on the ground there: to grow with, like nutrients, not to live on.
 @const ROOT_RATE: f32 = 300.0
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
@@ -28,7 +31,7 @@ pub @const FOUNDERS: usize = 1024
 /// Building a unit of matter into a body costs one energy, which it holds; burning it gives back only this much.
 @const BURN_YIELD: f32 = 0.8
 /// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
-@const EFFORT: f32 = 48.0
+@const EFFORT: f32 = 16.0
 /// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
 /// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost, and is no use to what
 /// doesn't swim.
@@ -70,13 +73,13 @@ pub @const FOUNDERS: usize = 1024
 @const HIGHEST: u32 = 60
 /// How much further a muscle that walks gets a body than one that beats against water, for the same energy, and how near rock
 /// a foot has to be to stand on it.
-@const STRIDE: f32 = 5.0
+@const STRIDE: f32 = 2.5
 @const FOOTING: f32 = 0.9
 /// What part of the energy of swimming walking costs: a foot on rock doesn't slip.
 @const STEP: f32 = 0.2
 /// The same as `STRIDE` for a muscle without a foot that touches rock, and how near that is: more than nothing, so that there's
 /// something to gain on the way to legs.
-@const CREEP: f32 = 1.0
+@const CREEP: f32 = 0.4
 @const TOUCHING: f32 = 0.4
 /// Who's still, and has less than this part of the energy it can keep, rests: at most this much of its upkeep is spared, the more
 /// the hungrier it is.
@@ -164,6 +167,9 @@ pub struct Creature {
     /// How it moved and turned in the last tick.
     pub moved: Vec2
     pub spun: f32
+    /// How fast water went past it in the last tick, and whether it, or the lowest of its colony, holds on to rock: 1 if so.
+    pub passing: f32
+    pub rooted: u32
 }
 
 /// Never ill yet.
@@ -206,6 +212,8 @@ pub @const NOBODY: Creature = Creature {
     diet: vec3(0.0, 0.0, 0.0)
     moved: vec2(0.0, 0.0)
     spun: 0.0
+    passing: 0.0
+    rooted: 0
 }
 
 /// What a creature asks of its cell this tick, before knowing what others ask.
@@ -227,19 +235,24 @@ pub fn scale_of(c: Creature, traits: Traits) -> f32 = grown(c, traits).sqrt()
 /// The matter a body has when it splits: twice what it takes to be whole.
 fn full(traits: Traits) -> f32 = traits.weight * DENSITY * 2.0
 
+/// How much of what a body could soak up it does, 0 to 1. What hangs still has soon used up the water right around it, and waits
+/// for more to seep in, which is slow for a big one and nothing to a tiny one. Water that goes past is fresh.
+pub fn fresh(area: f32, passing: f32) -> f32 = (STALE / (STALE + area)).mix(1.0, (passing / BRISK).min(1.0))
+
 pub fn wants(c: Creature, traits: Traits) -> Wants {
     let size = grown(c, traits)
+    let soaks = fresh(traits.area * size, c.passing)
     let leaf = traits.leaf * size
     let room = (full(traits) - c.matter as f32).max(0.0)
     // Growing from nutrients is paid for with energy, but not what it needs to get through a night.
     let affordable = (c.energy as f32 - traits.area * size * STORE * KEPT).max(0.0) * 0.5
-    let nutrient = (leaf * NUTRIENT_RATE).min(room).min(affordable) as u32
+    let nutrient = (leaf * NUTRIENT_RATE * soaks).min(room).min(affordable) as u32
     let spare = (room.min(affordable) - nutrient as f32).max(0.0)
     Wants {
         leaf
         nutrient
         root: (traits.holdfast * size * ROOT_RATE).min(spare) as u32
-        detritus: (traits.absorber * size * DETRITUS_RATE) as u32
+        detritus: (traits.absorber * size * DETRITUS_RATE * soaks) as u32
     }
 }
 
@@ -1691,6 +1704,12 @@ impl Life {
                     after.held_born = now.clamped((j - 1) as usize).born
                 }
             }
+            // Water passes what goes through it by itself, sinks, rises or is held in a current, and not what drifts along.
+            let flow = flow_at(place, c.pos, tick)
+            after.rooted = if grips || tight && under.rooted == 1 { 1 } else { 0 }
+            after.passing = if after.rooted == 1 { flow.length } else if tight { under.passing } else if walks {
+                flow.length + (stands.push * STRIDE / (own_drag + after.load) * size.sqrt()).min(FASTEST)
+            } else { (turned(swim, c.heading) + vec2(0.0, -rise) - flow * (1.0 - slips)).length }
             after.moved = if tight {
                 foot + way_to(foot, anchor) - turned(body.foot * scale, after.heading) - c.pos + pushed * SLIPS
             } else if walks {

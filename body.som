@@ -13,7 +13,7 @@ pub @const REACH: f32 = 8.0
 @const PART_UPKEEP: f32 = 0.4
 @const NERVE_UPKEEP: f32 = 0.05
 /// How hard a unit of muscle pushes.
-pub @const PUSH: f32 = 0.5
+pub @const PUSH: f32 = 1.5
 /// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
 /// body no faster than that, and one with much drag hardly at all.
 @const GRASP: f32 = 0.6
