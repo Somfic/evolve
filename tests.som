@@ -447,6 +447,17 @@ fn a_cell_remembers_and_a_reflex_does_not() {
 }
 
 @test
+fn pointing_at_a_brain_finds_its_places() {
+    assert((place_under(vec2(6.0, HEARD_ROW * 7.5), 0) else 99) == 7, "a sense")
+    assert((place_under(vec2(-40.0, HEARD_ROW * 7.5), 0) else 99) == 7, "by its name too")
+    assert((place_under(decided_at(2), 0) else 99) == HEARS + 2, "a decision")
+    for cell in 0..MEMORY {
+        assert((place_under(kept_at(cell), MEMORY) else 99) == SENSES + cell, "cell {cell}")
+        assert(place_under(kept_at(cell), 0) == none, "but not one it lacks")
+    }
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()

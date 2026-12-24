@@ -354,6 +354,8 @@ pub struct Panels {
 /// Where the panels are, and what was asked of them.
 pub struct Answer {
     pub covered: [CuiRect; 3]
+    /// Where the picture of the brain is, of no size if it isn't shown.
+    pub brain: CuiRect
     /// The legend is to be opened, or closed.
     pub legend_turned: bool
     /// The family tree is to be opened, or closed.
@@ -367,6 +369,7 @@ pub struct Answer {
 impl Answer {
     pub fn none_yet() -> Answer = Answer {
         covered: zeroed()
+        brain: zeroed()
         legend_turned: false
         tree_turned: false
         picked: none
@@ -433,8 +436,9 @@ pub fn panels(
     cui_box_end(ctx)
     cui_spacer(ctx)
     if shown.followed {
-        let (at, export) = creature(ctx, &shown.followed, shown, tree, room)
+        let (at, export, brain) = creature(ctx, &shown.followed, shown, tree, room)
         answer.covered[2] = at
+        answer.brain = brain
         answer.export = export
     }
     cui_box_end(ctx)
@@ -514,8 +518,9 @@ fn legend(ctx: Ctx, specimens: &Specimens, tallest: f32) -> (CuiRect, bool) {
     (at, closed)
 }
 
-fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, bool) {
+fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, bool, CuiRect) {
     let tick = shown.tick
+    let mut brain: CuiRect = zeroed()
     let species = tree.species_of(&p.creature, shown.slot, tick)
     let kin = &tree.groups.as_slice()[species as usize]
     let at = panel(ctx, "creature", 330.0, tallest)
@@ -535,7 +540,7 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     if p.thinks {
         senses(ctx, tree, shown)
         cui_separator(ctx)
-        thoughts(ctx, shown)
+        brain = thoughts(ctx, shown)
         cui_separator(ctx)
     }
     let diet = p.diet()
@@ -560,17 +565,17 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
         FAINT
     )
     cui_box_end(ctx)
-    (at, export)
+    (at, export, brain)
 }
 
-/// Its brain at work.
-fn thoughts(ctx: Ctx, shown: &Panels) {
+/// Its brain at work, and where the picture of it is.
+fn thoughts(ctx: Ctx, shown: &Panels) -> CuiRect {
     titled(
         ctx
         "Its brain"
         13.0
         FAINT
-        "What it hears is on the left, its brain's cells in the middle, what it decides on the right. A line straight from left to right is a reflex. A nerve lights up as something goes along it: green urges on, red holds back. Grey ones are quiet now."
+        "What it hears is on the left, its brain's cells in the middle, what it decides on the right. A line straight from left to right is a reflex. A nerve lights up as something goes along it: green urges on, red holds back. Grey ones are quiet now. Point at a name or a dot to see only its own nerves."
     )
     row(ctx, 4.0)
     let mut names: CuiBox = zeroed()
@@ -588,7 +593,13 @@ fn thoughts(ctx: Ctx, shown: &Panels) {
     let mut size: CuiImageOpts = zeroed()
     size.width = fixed(BRAIN_WIDE)
     size.height = fixed(BRAIN_HIGH)
+    let mut frame: CuiBox = zeroed()
+    frame.id = "brain"
+    frame.width = fixed(BRAIN_WIDE)
+    frame.height = fixed(BRAIN_HIGH)
+    let at = cui_get_rect(ctx, cui_box_begin(ctx, &frame))
     cui_image_ex(ctx, shown.brain, &size)
+    cui_box_end(ctx)
     let mut names: CuiBox = zeroed()
     names.width = fixed(60.0)
     cui_column_begin(ctx, &names)
@@ -607,6 +618,7 @@ fn thoughts(ctx: Ctx, shown: &Panels) {
     cui_gap(ctx, BRAIN_HIGH - top)
     cui_box_end(ctx)
     cui_box_end(ctx)
+    at
 }
 
 /// What it senses now.

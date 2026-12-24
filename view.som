@@ -401,7 +401,12 @@ pub fn watch() {
             seen.from = middle
             seen.heading = last.creature.heading - last.creature.spun * behind
             seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
-            brain.draw(&mut gpu, &last, &wires, seen.perceived.senses, seen.time)
+            // Where the picture was last frame; it may have been scrolled out of its panel.
+            let mouse = window.mouse() * size / gpu.scale
+            let pointed = if answer.brain.w > 0.0 && answer.covers(mouse) {
+                place_under(mouse - vec2(answer.brain.x, answer.brain.y), cells_of(last.traits.brain))
+            } else { none }
+            brain.draw(&mut gpu, &last, &wires, seen.perceived.senses, seen.time, pointed)
             if seen.perceived.felt != 0 {
                 felt = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.felt - 1)
             }

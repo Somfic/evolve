@@ -19,6 +19,8 @@ struct Nerve {
     to: Vec2
     signal: f32
     strength: f32
+    /// How clearly it's drawn, 0 to 1.
+    lit: f32
 }
 
 /// A place nerves meet, and what's there now, -1 to 1.
@@ -26,17 +28,36 @@ struct Nerve {
 struct Knot {
     at: Vec2
     now: f32
+    lit: f32
 }
+
+/// How clearly what has nothing to do with the place pointed at is drawn.
+@const FADED: f32 = 0.10
 
 @const NERVES: usize = 390
 @const KNOTS: usize = 32
+/// No place in particular.
+@const NOWHERE: usize = 1000
 
 /// Where things are in the picture, in points.
 fn heard_at(from: usize) -> Vec2 = vec2(6.0, (from as f32 + 0.5) * HEARD_ROW)
-fn kept_at(to: usize) -> Vec2 = {
+pub fn kept_at(to: usize) -> Vec2 = {
     vec2(BRAIN_WIDE * (if to % 2 == 0 { 0.44 } else { 0.68 }), BRAIN_HIGH * (0.08 + 0.076 * ((to * 5) % 12) as f32))
 }
 pub fn decided_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE - 6.0, BRAIN_HIGH * (0.2 + 0.3 * to as f32))
+
+/// Places are numbered as what's heard is, senses and then cells, with the decisions after those. Which one `mouse` is on, in
+/// points from the picture's top left, in a brain of `cells`: the names beside the picture count too.
+pub fn place_under(mouse: Vec2, cells: usize) -> usize? {
+    if mouse.y < 0.0 || mouse.y >= BRAIN_HIGH { return none }
+    if mouse.x > -70.0 && mouse.x < 14.0 { return ((mouse.y / HEARD_ROW) as usize).min(SENSES - 1) }
+    if mouse.x > BRAIN_WIDE - 14.0 && mouse.x < BRAIN_WIDE + 64.0 {
+        for to in 0..DECISIONS { if (mouse.y - decided_at(to).y).abs() < 12.0 { return HEARS + to } }
+        return none
+    }
+    for to in 0..cells { if (mouse - kept_at(to)).length < 9.0 { return SENSES + to } }
+    none
+}
 
 pub struct BrainView {
     picture: gpu::Texture
@@ -51,8 +72,37 @@ impl BrainView {
         BrainView { picture, handle: ui.image_of(picture), nerves: gpu.buffer(NERVES), knots: gpu.buffer(KNOTS) }
     }
 
-    /// Draws the brain of `p`, which senses `senses`, at `time` in seconds.
-    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, p: &Portrait, wires: &[f32; 390], senses: Senses, time: f32) {
+    /// Draws the brain of `p`, which senses `senses`, at `time` in seconds. With a place `pointed` at, all fades but its own
+    /// nerves and what they go to.
+    pub fn draw(
+        &mut self
+        gpu: &mut wgpu::Gpu
+        p: &Portrait
+        wires: &[f32; 390]
+        senses: Senses
+        time: f32
+        pointed: usize?
+    ) {
+        let one = pointed else NOWHERE
+        let clear = (from: usize, to: usize) => if one == NOWHERE || from == one || to == one { 1.0 } else { FADED }
+        // Whether a place has a nerve to or from the one pointed at.
+        let mut met = [one == NOWHERE; 29]
+        if one < met.len { met[one] = true }
+        for from in 0..HEARS {
+            for to in 0..MEMORY {
+                if wires[remembering(from, to)] != 0.0 {
+                    if from == one { met[SENSES + to] = true }
+                    if SENSES + to == one { met[from] = true }
+                }
+            }
+            for to in 0..DECISIONS {
+                if wires[deciding(from, to)] != 0.0 {
+                    if from == one { met[HEARS + to] = true }
+                    if HEARS + to == one { met[from] = true }
+                }
+            }
+        }
+        let shown = (place: usize) => if met[place] { 1.0 } else { FADED * 2.5 }
         let memory = p.act.memory
         let cells = cells_of(p.traits.brain)
         let thought = think(wires, 0, senses, memory, cells)
@@ -61,12 +111,20 @@ impl BrainView {
         for from in 0..(SENSES + cells) {
             let told = if from < SENSES { senses.values[from] } else { memory[from - SENSES] }
             let start = if from < SENSES { heard_at(from) } else { kept_at(from - SENSES) }
-            if from < SENSES { knots.push(Knot { at: start, now: told }) }
+            if from < SENSES { knots.push(Knot { at: start, now: told, lit: shown(from) }) }
             for to in 0..cells {
                 let wire = wires[remembering(from, to)]
                 // One that a cell has to itself has nowhere to go.
                 if wire != 0.0 && from != SENSES + to {
-                    nerves.push(Nerve { from: start, to: kept_at(to), signal: told * wire, strength: wire.abs() })
+                    nerves.push(
+                        Nerve {
+                            from: start
+                            to: kept_at(to)
+                            signal: told * wire
+                            strength: wire.abs()
+                            lit: clear(from, SENSES + to)
+                        }
+                    )
                 }
             }
             // What's decided goes by what the cells have just made of it.
@@ -74,13 +132,21 @@ impl BrainView {
             for to in 0..DECISIONS {
                 let wire = wires[deciding(from, to)]
                 if wire != 0.0 {
-                    nerves.push(Nerve { from: start, to: decided_at(to), signal: said * wire, strength: wire.abs() })
+                    nerves.push(
+                        Nerve {
+                            from: start
+                            to: decided_at(to)
+                            signal: said * wire
+                            strength: wire.abs()
+                            lit: clear(from, HEARS + to)
+                        }
+                    )
                 }
             }
         }
-        for to in 0..cells { knots.push(Knot { at: kept_at(to), now: thought.memory[to] }) }
+        for to in 0..cells { knots.push(Knot { at: kept_at(to), now: thought.memory[to], lit: shown(SENSES + to) }) }
         for decided, to in [thought.right, thought.left, if thought.bite > 0.0 { 1.0 } else { 0.0 }] {
-            knots.push(Knot { at: decided_at(to), now: decided })
+            knots.push(Knot { at: decided_at(to), now: decided, lit: shown(HEARS + to) })
         }
         let (many, all) = (nerves.len, knots.len)
         gpu.write(&mut .nerves, nerves.as_slice())
@@ -101,7 +167,7 @@ impl BrainView {
                     let along = (at - n.from).dot((n.to - n.from).normalized)
                     let bead = ((along * 0.35 - time * 7.0).sin() * 0.5 + 0.5) * much
                     let idle = vec3(0.50, 0.58, 0.70) * (0.5 + 0.3 * n.strength.min(1.6))
-                    colour = colour.mix(idle.mix(hue, much), near * (0.45 + 0.45 * much + 0.2 * bead))
+                    colour = colour.mix(idle.mix(hue, much), near * (0.45 + 0.45 * much + 0.2 * bead) * n.lit)
                 }
             }
             for k in 0..all {
@@ -110,8 +176,11 @@ impl BrainView {
                 let off = (at - knot.at).length
                 let hue = if knot.now >= 0.0 { vec3(0.35, 0.90, 0.55) } else { vec3(0.98, 0.35, 0.35) }
                 let within = 1.0 - off.smoothstep(4.0, 4.8)
-                colour = colour.mix(vec3(0.16, 0.20, 0.26).mix(hue, much), within)
-                colour = colour.mix(vec3(0.75, 0.82, 0.9), 0.5 * (1.0 - (off - 4.4).abs().smoothstep(0.2, 0.9)))
+                colour = colour.mix(vec3(0.16, 0.20, 0.26).mix(hue, much), within * knot.lit)
+                colour = colour.mix(
+                    vec3(0.75, 0.82, 0.9)
+                    0.5 * knot.lit * (1.0 - (off - 4.4).abs().smoothstep(0.2, 0.9))
+                )
             }
             rgba(colour as Color, 1.0)
         })
