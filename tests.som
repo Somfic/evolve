@@ -250,3 +250,22 @@ fn groups_nest_and_keep_their_names() {
     for group in tree.groups.as_slice() { if group.rank == 0 { everyone += group.alive } }
     assert(everyone == life.census(&mut gpu).alive, "everyone is in a kingdom")
 }
+
+@test
+fn a_first_eye_steers_either_way() {
+    let mut random = Random::new(8)
+    let mut toward: u32 = 0
+    let mut away: u32 = 0
+    for _ in 0..200000 {
+        let child = Genome::luca().mutated(&mut random)
+        continue if !child.has(EYE)
+        for from in [6, 9] {
+            let (right, left) = (child.wires[deciding(from, 0)], child.wires[deciding(from, 1)])
+            assert(right == -left, "one side works harder as the other works less")
+            if right > 0.0 { toward += 1 }
+            if right < 0.0 { away += 1 }
+        }
+    }
+    assert(toward + away > 100, "eyes come about")
+    assert(toward < away * 2 && away < toward * 2, "{toward} one way and {away} the other")
+}

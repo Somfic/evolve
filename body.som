@@ -100,7 +100,7 @@ impl Genome {
                 twin = both[p] || s.mirror != 0
             }
             let part = Part { from, to: from + toward(angle) * s.length, radius: s.width * 0.5, kind: s.kind }
-            continue if part.to.length + part.radius > REACH || count >= SEGMENTS
+            continue if part.from.length.max(part.to.length) + part.radius > REACH || count >= SEGMENTS
             parts[count] = part
             place[i] = count
             angles[i] = angle

@@ -119,19 +119,22 @@ impl Genome {
                 }
             }
         }
-        if !child.has(EYE) {
+        if !child.has(EYE) || !.has(EYE) {
             // Nerves from an eye that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
             for i in 0..WIRES {
                 let from = if i < 64 { i / MEMORY } else { (i - 64) / DECISIONS }
                 if by_eye(from) { child.wires[i] = 0.0 }
             }
-        } else if !.has(EYE) {
-            // A first eye is wired to the muscles of one side, and tells them on which side it's lighter or something is. It's
-            // chance whether that turns the body toward it or away.
+        }
+        if child.has(EYE) && !.has(EYE) {
+            // A first eye is wired to the muscles of both sides, one to work harder as the other works less, by the side on
+            // which it's lighter or something is. It's chance whether that turns the body toward it or away.
             let from: usize = if random.chance(0.5) { 6 } else { 9 }
-            let nerve = deciding(from, random.below(2) as usize)
-            if nerve < WIRES {
-                child.wires[nerve] = (random.next() - 0.5) * 3.0
+            let (right, left) = (deciding(from, 0), deciding(from, 1))
+            let strength = (random.next() - 0.5) * 3.0
+            if right < WIRES && left < WIRES {
+                child.wires[right] = strength
+                child.wires[left] = -strength
             }
         }
         child

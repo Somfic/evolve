@@ -213,6 +213,8 @@ pub struct Life {
     bite_asked: gpu::Atomic<u32>
     bitten: gpu::Atomic<u32>
     counts: gpu::Atomic<u32>
+    /// What those with no mouth, then those with one, died of since the last census: hunger, being eaten, chance.
+    deaths: gpu::Atomic<u32>
     pub tick: u32
     pub seed: u32
     /// How the world is set up, for experiments.
@@ -426,6 +428,7 @@ impl Life {
             bite_asked: gpu.atomics(SLOTS)
             bitten: gpu.atomics(SLOTS)
             counts: gpu.atomics(COUNTS)
+            deaths: gpu.atomics(6)
             tick: 1
             seed
             rules
@@ -589,6 +592,7 @@ impl Life {
         let traits = .traits.scattered()
         let parts = .parts.scattered()
         let era = tick % ERA == 0
+        let deaths = .deaths
         gpu.fill(&mut .next, (i) => {
             let c = now.clamped(i)
             if c.matter == 0 {
@@ -670,6 +674,10 @@ impl Life {
             let mut random = Random::new(i as u32, tick, seed ^ 104729)
             let eaten = taken > 0 && left.matter as f32 < body.weight * DENSITY * MORTAL
             let dies = day.starved || eaten || random.chance(HAZARD)
+            if dies && deaths.len >= 6 {
+                let cause: usize = if eaten { 1 } else if day.starved { 0 } else { 2 }
+                deaths.add(cause + (if body.mouth > 0.0 { 3 } else { 0 }), 1)
+            }
             if cell < nutrient_change.len && cell < detritus_change.len {
                 nutrient_change.add(cell, day.burned as i32 - got.nutrient as i32)
                 let corpse = if dies { day.matter as i32 } else { 0 }
@@ -705,7 +713,8 @@ impl Life {
 
     /// Counts everything, waiting for the GPU.
     pub fn census(&mut self, gpu: &mut wgpu::Gpu) -> Census {
-        let (counts, creatures, traits, parts) = (.counts, .creatures, .traits, .parts)
+        let (counts, creatures, traits, parts, tick) = (.counts, .creatures, .traits, .parts, .tick)
+        let acts = .acts
         let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
         gpu.clear(&mut .counts)
         gpu.each(SLOTS, (i) => {
@@ -721,6 +730,18 @@ impl Life {
                 if body.muscle > 0.0 { counts.add(6, 1) }
                 if body.eye > 0.0 { counts.add(7, 1) }
                 if body.armour > 0.0 { counts.add(8, 1) }
+                if body.muscle > 0.0 {
+                    if body.eye > 0.0 { counts.add(15, 1) }
+                    // At its hardest, in thousandths; no more than `FASTEST` or `FASTEST_TURN`.
+                    let push = body.push_right + body.push_left
+                    let swims = vec2(push.x / body.drag.x, push.y / body.drag.y).length.min(FASTEST)
+                    let turns = (body.turn_right / body.spin_drag).abs().min(FASTEST_TURN)
+                    counts.add(16, (swims * 1000.0) as u32)
+                    counts.add(17, (turns * 1000.0) as u32)
+                    counts.add(18, (body.area * 64.0) as u32)
+                    counts.add(19, tick - c.born.min(tick))
+                    if acts.clamped(i).target != 0 { counts.add(20, 1) }
+                }
                 let most = c.diet.x.max(c.diet.y).max(c.diet.z)
                 if c.diet.z == most && most > 0.0 { counts.add(11, 1) } else if c.diet.x == most && most > 0.0 {
                     counts.add(9, 1)
@@ -740,8 +761,12 @@ impl Life {
         })
         let mut n = [0 as u32; 32]
         gpu.read(&.counts.plain(), &mut n)
+        let mut died = [0 as u32; 6]
+        gpu.read(&.deaths.plain(), &mut died)
+        gpu.clear(&mut .deaths)
         Census {
             alive: n[0]
+            died
             matter: n[1]
             energy: n[2]
             generation: n[3]
@@ -756,6 +781,12 @@ impl Life {
             nutrient: n[12]
             detritus: n[13]
             parts: n[14] as f32 / n[0].max(1) as f32
+            seers: n[15]
+            speed: n[16] as f32 / 1000.0 / n[6].max(1) as f32
+            turn: n[17] as f32 / 1000.0 / n[6].max(1) as f32
+            swimmer: n[18] as f32 / 64.0 / n[6].max(1) as f32
+            age: n[19] as f32 / n[6].max(1) as f32
+            biting: n[20] as f32 / n[6].max(1) as f32
         }
     }
 }
@@ -766,10 +797,21 @@ impl Life {
 @Copy
 pub struct Census {
     pub alive: u32
+    /// What those with no mouth, then those with one, died of since the last: hunger, being eaten, chance.
+    pub died: [u32; 6]
     /// How many have each kind of part.
     pub mouths: u32
     pub muscles: u32
     pub eyes: u32
+    /// How many with muscles have eyes too, and, of all with muscles, the mean speed and turn a tick at their hardest, size
+    /// and age.
+    pub seers: u32
+    pub speed: f32
+    pub turn: f32
+    pub swimmer: f32
+    pub age: f32
+    /// The part of them that has hold of something.
+    pub biting: f32
     pub armoured: u32
     /// How many live mostly on light, on the dead, and on the living.
     pub by_light: u32
@@ -791,6 +833,18 @@ impl Census {
 
     /// All the energy held: what's stored, and what dead and living matter would give.
     pub fn all_energy(&self) -> u64 = .detritus as u64 + .matter as u64 + .energy as u64
+
+    /// What was died of.
+    pub fn deaths(&self) -> string {
+        let d = .died
+        "died, no mouth: hunger {d[0]}, eaten {d[1]}, chance {d[2]}; with one: hunger {d[3]}, eaten {d[4]}, chance {d[5]}"
+    }
+
+    /// How those with muscles are.
+    pub fn swimmers(&self) -> string {
+        let (speed, turn) = ((.speed * 1000.0).round() / 1000.0, (.turn * 1000.0).round() / 1000.0)
+        "swimmers {.muscles}, with eyes {.seers}, speed {speed}, turn {turn}, size {(.swimmer * 10.0).round() / 10.0}, age {.age.round()}, biting {(.biting * 100.0).round()}%"
+    }
 
     pub fn line(&self, tick: u32) -> string {
         let size = (.size * 100.0).round() / 100.0

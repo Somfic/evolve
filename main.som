@@ -46,7 +46,7 @@ fn main() {
         }
         let census = life.census(&mut gpu)
         let speed = part as f64 * 1000.0 / (now_ms() - start)
-        println("{census.line(life.tick)}, {speed.round()} ticks/s")
+        println("{census.line(life.tick)}, {speed.round()} ticks/s\n  {census.swimmers()}\n  {census.deaths()}")
     }
     let (species, ever) = tree.how_many(SPECIES)
     println("{species} species alive of {ever} there have been, {tree.remembered()} ancestors kept\n{tree.outline(2)}")
