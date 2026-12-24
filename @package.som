@@ -1,1 +1,1 @@
-Package { name: "evolve", uses: [package("cui", "0.2"), package("sdl", "0.3"), package("wgpu", "0.3.1")] }
+Package { name: "evolve", uses: [package("cui", "0.2"), package("sdl", "0.3"), package("wgpu", "0.3.4")] }

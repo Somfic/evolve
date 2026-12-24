@@ -2,4 +2,4 @@
 github.com/som-language/cui v0.2.0 34c8d51c53e322b749cc8b88b05883384dc83a63 cui
 github.com/som-language/image v0.1.0 29f92f0af8e2a0bba925f31f82423a64492d0494 image
 github.com/som-language/sdl v0.3.0 dc63ba02b678ec0a72b9128b7bd6ea90166d9faf sdl
-github.com/som-language/wgpu v0.3.1 36bd9d67479af3ac7620538aa3fde284890ec45e wgpu
+github.com/som-language/wgpu v0.3.4 16d5b75a5c1f99ac92667deeb50fff7f71e5c72b wgpu
