@@ -4,9 +4,9 @@ use som::gpu
 use som::io
 use wgpu
 
-@const KIND_NAMES: [string; 7] = ["none", "leaf", "absorber", "mouth", "armour", "muscle", "eye"]
+@const KIND_NAMES: [string; 9] = ["none", "leaf", "absorber", "mouth", "armour", "muscle", "eye", "whip", "feeler"]
 /// What a brain hears, in the order of its wires: senses, then memories.
-@const HEARD: [string; 16] = [
+@const HEARD: [string; 18] = [
     "always"
     "energy"
     "light"
@@ -19,6 +19,8 @@ use wgpu
     "what it sees being to its right"
     "how leafy what it sees is"
     "how big what it sees is"
+    "how strongly it feels a swimmer"
+    "the swimmer it feels being to its right"
     "memory 1"
     "memory 2"
     "memory 3"

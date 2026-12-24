@@ -23,8 +23,8 @@ pub @const FOUNDERS: usize = 512
 @const LIGHT_YIELD: f32 = 64.0
 /// Building a unit of matter into a body costs one energy, which it holds; burning it gives back only this much.
 @const BURN_YIELD: f32 = 0.8
-/// Energy a unit of muscle spends a tick at its hardest.
-@const EFFORT: f32 = 24.0
+/// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
+@const EFFORT: f32 = 48.0
 /// Energy a unit of body area can keep.
 @const STORE: f32 = 8192.0
 /// The chance of dying each tick whatever happens.
@@ -41,6 +41,10 @@ pub @const FOUNDERS: usize = 512
 /// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
 @const SPOT_EDGE: f32 = -0.2
 @const EYE_EDGE: f32 = 0.5
+
+/// How strongly a unit of feeler feels a body of one across going one a tick, one away; one bigger by so much as the
+/// square root feels more.
+@const TOUCH: f32 = 20.0
 
 /// A creature. Which one it is, is its slot and the tick it was `born`, together.
 @Copy
@@ -128,7 +132,7 @@ pub struct Got {
     pub detritus: u32
     pub flesh: u32
     pub stolen: u32
-    /// What its muscles did, area times how hard.
+    /// How hard its muscles and whips pushed.
     pub effort: f32
 }
 
@@ -230,6 +234,8 @@ pub struct Rules {
     pub sun: bool = true
     /// Whether eyes tell anything. They cost as much if not, so what evolves then is what eyes are without a use.
     pub sight: bool = true
+    /// The same for feelers.
+    pub touch: bool = true
 }
 
 /// Leaf areas are added up in this part of a unit, as whole numbers.
@@ -253,6 +259,7 @@ struct Around {
     pub creatures: gpu::Buffer<Creature>
     pub traits: gpu::Buffer<Traits>
     pub parts: gpu::Buffer<Part>
+    pub acts: gpu::Buffer<Act>
     pub first: gpu::Buffer<u32>
     pub after: gpu::Buffer<u32>
     pub claimed: gpu::Buffer<u32>
@@ -335,15 +342,18 @@ pub struct Perceived {
     /// How far from its middle it sees, 0 with no eyes, and the cosine of how far round each eye does.
     pub range: f32
     pub edge: f32
+    /// The creature whose swimming it feels most, and 1; 0 for none.
+    pub felt: u32
 }
 
 /// How far to its right and left a creature tastes the water, and an eye compares the light.
 pub @const FEELS: f32 = 3.0
 
 /// What `i` senses. Any cell can tell how light it is, but which way it's lighter takes an eye, and so does knowing that
-/// something's near. What that is, the last two, is only as clear as the eye is big.
-fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, sight: bool) -> Perceived {
-    let mut values = [0.0; 12]
+/// something's near. What that is, the last two of those, is only as clear as the eye is big. A feeler feels the wake of who
+/// swims, all round, and not who only drifts.
+fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, rules: Rules) -> Perceived {
+    let mut values = [0.0; 14]
     let side = turned(vec2(0.0, FEELS), me.heading)
     let front = toward(me.heading) * FEELS
     let right = wrapped(me.pos + side)
@@ -357,17 +367,26 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, sight: bo
     // Which side has more: what lets the simplest thing steer.
     values[4] = ((soup_right - soup_left) * 8.0).clamp(-1.0, 1.0)
     values[7] = (me.hurt * 20.0).min(1.0)
-    if body.eye <= 0.0 || !sight { return Perceived { senses: Senses { values }, seen: 0, range: 0.0, edge: 1.0 } }
+    let sees = body.eye > 0.0 && rules.sight
+    if !sees && (body.feeler <= 0.0 || !rules.touch) {
+        return Perceived { senses: Senses { values }, seen: 0, range: 0.0, edge: 1.0, felt: 0 }
+    }
 
-    values[5] = ((light_at(wrapped(me.pos + front), tick) - light_at(wrapped(me.pos - front), tick)) * 20.0).clamp(
-        -1.0
-        1.0
-    )
-    values[6] = ((light_at(right, tick) - light_at(left, tick)) * 20.0).clamp(-1.0, 1.0)
+    if sees {
+        values[5] = ((light_at(wrapped(me.pos + front), tick) - light_at(wrapped(me.pos - front), tick)) * 20.0).clamp(
+            -1.0
+            1.0
+        )
+        values[6] = ((light_at(right, tick) - light_at(left, tick)) * 20.0).clamp(-1.0, 1.0)
+    }
     let eye = body.eye * grown(me, body)
     let clear = clarity(eye)
     let edge = SPOT_EDGE.mix(EYE_EDGE, clear)
-    let range = (body.reach * scale_of(me, body) + SIGHT * eye.sqrt()).min(FARTHEST)
+    let range = if !sees { 0.0 } else { (body.reach * scale_of(me, body) + SIGHT * eye.sqrt()).min(FARTHEST) }
+    let touch = if !rules.touch { 0.0 } else { TOUCH * (body.feeler * grown(me, body)).sqrt() }
+    let mut strongest: f32 = 0.05
+    let mut felt: u32 = 0
+    let mut felt_way = vec2(0.0, 0.0)
     let mut nearest = range
     let mut seen: u32 = 0
     let mut seen_way = vec2(0.0, 0.0)
@@ -381,6 +400,21 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, sight: bo
                 let other = a.creatures.clamped(j)
                 let way = way_to(me.pos, other.pos)
                 let far = way.length
+                if touch > 0.0 && far < FARTHEST {
+                    let its = a.traits.clamped(j)
+                    if its.swims() {
+                        let act = a.acts.clamped(j)
+                        let size = scale_of(other, its)
+                        let push = its.push_right * act.right + its.push_left * act.left
+                        let fast = (push.length / its.drag.x * size).min(FASTEST)
+                        let wake = fast * its.reach * size / far.max(1.0) * touch
+                        if (wake > strongest || wake == strongest && j as u32 + 1 < felt) && !related(me, i, other, j) {
+                            strongest = wake
+                            felt = j as u32 + 1
+                            felt_way = turned(way / far.max(0.001), -me.heading)
+                        }
+                    }
+                }
                 if far < nearest || far == nearest && j as u32 + 1 < seen {
                     let ahead = turned(way / far.max(0.001), -me.heading)
                     if !related(me, i, other, j) && faces(&a.parts, i, ahead, edge) {
@@ -401,10 +435,20 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, sight: bo
         values[10] = (its.leaf / its.area.max(0.01) * 2.0 - 1.0) * clear
         values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0) * clear
     }
-    Perceived { senses: Senses { values }, seen, range, edge }
+    if felt != 0 {
+        values[12] = strongest.min(1.0)
+        values[13] = felt_way.y
+    }
+    Perceived { senses: Senses { values }, seen, range, edge, felt }
 }
 
-pub @const UNAWARE: Perceived = Perceived { senses: Senses { values: [0.0; 12] }, seen: 0, range: 0.0, edge: 1.0 }
+pub @const UNAWARE: Perceived = Perceived {
+    senses: Senses { values: [0.0; 14] }
+    seen: 0
+    range: 0.0
+    edge: 1.0
+    felt: 0
+}
 
 /// How full of energy it is, 0 to 1.
 fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * grown(c, body) * STORE).max(1.0)).min(1.0)
@@ -484,6 +528,7 @@ impl Life {
         creatures: .creatures
         traits: .traits
         parts: .parts
+        acts: .acts
         first: .where_.first.plain()
         after: .where_.after.plain()
         claimed: .claims.plain()
@@ -493,10 +538,10 @@ impl Life {
 
     /// What the creature in `slot` senses, which it acts on in the next tick. Waits for the GPU.
     pub fn perceived(&self, gpu: &mut wgpu::Gpu, room: &mut gpu::Buffer<Perceived>, slot: u32) -> Perceived {
-        let (around, tick, sight) = (.around(), .tick, .rules.sight)
+        let (around, tick, rules) = (.around(), .tick, .rules)
         gpu.fill(room, (_i) => {
             let i = slot as usize
-            sensed(&around, i, around.creatures.clamped(i), around.traits.clamped(i), tick, sight)
+            sensed(&around, i, around.creatures.clamped(i), around.traits.clamped(i), tick, rules)
         })
         let mut read = [UNAWARE]
         gpu.read(&*room, &mut read)
@@ -506,7 +551,7 @@ impl Life {
     /// One tick, of everything.
     pub fn step(&mut self, gpu: &mut wgpu::Gpu) {
         let (tick, seed, mutation) = (.tick, .seed, .rules.mutation)
-        let (sun, sight) = (.rules.sun, .rules.sight)
+        let (sun, rules) = (.rules.sun, .rules)
         let (now, traits) = (.creatures, .traits)
         let (claims, leaf_asked) = (.claims, .leaf_asked)
         let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
@@ -546,13 +591,13 @@ impl Life {
             if c.matter == 0 { return STILL }
             let body = around.traits.clamped(i)
             // Nothing with no muscle or mouth has anything to decide.
-            if body.muscle <= 0.0 && body.mouth <= 0.0 { return STILL }
+            if !body.swims() && body.mouth <= 0.0 { return STILL }
             if splits(i, c, body, &around.claimed, tick, seed) { return STILL }
             let mut memory = before.clamped(i).memory
             // The slot's last creature's memory isn't its own.
             if c.born + 1 >= tick { memory = [0.0; 4] }
             let wires = genomes.clamped(i).wires
-            let thought = think(&wires, sensed(&around, i, c, body, tick, sight).senses, memory)
+            let thought = think(&wires, sensed(&around, i, c, body, tick, rules).senses, memory)
             let mut act = Act { target: 0, bite: 0, right: thought.right, left: thought.left, memory: thought.memory }
             if body.mouth > 0.0 && thought.bite > 0.0 {
                 let hold = touched(&around, i, c, body, tick, seed)
@@ -668,7 +713,7 @@ impl Life {
                 got.stolen = (prey.energy as f32 * (got.flesh as f32 / prey.matter.max(1) as f32) * STOLEN) as u32
             }
             let size = grown(c, body)
-            got.effort = body.muscle * size * (act.left + act.right) * 0.5
+            got.effort = body.force * size * (act.left + act.right) * 0.5
             let day = lived(left, body, got)
 
             let mut random = Random::new(i as u32, tick, seed ^ 104729)
@@ -730,7 +775,11 @@ impl Life {
                 if body.muscle > 0.0 { counts.add(6, 1) }
                 if body.eye > 0.0 { counts.add(7, 1) }
                 if body.armour > 0.0 { counts.add(8, 1) }
-                if body.muscle > 0.0 {
+                if body.whip > 0.0 { counts.add(22, 1) }
+                if body.feeler > 0.0 { counts.add(23, 1) }
+                if body.swims() {
+                    counts.add(21, 1)
+                    if body.mouth <= 0.0 { counts.add(24, 1) }
                     if body.eye > 0.0 { counts.add(15, 1) }
                     // At its hardest, in thousandths; no more than `FASTEST` or `FASTEST_TURN`.
                     let push = body.push_right + body.push_left
@@ -773,6 +822,10 @@ impl Life {
             size: n[4] as f32 / 64.0 / n[0].max(1) as f32
             mouths: n[5]
             muscles: n[6]
+            swimmers: n[21]
+            whips: n[22]
+            feelers: n[23]
+            swimming_prey: n[24]
             eyes: n[7]
             armoured: n[8]
             by_light: n[9]
@@ -782,11 +835,11 @@ impl Life {
             detritus: n[13]
             parts: n[14] as f32 / n[0].max(1) as f32
             seers: n[15]
-            speed: n[16] as f32 / 1000.0 / n[6].max(1) as f32
-            turn: n[17] as f32 / 1000.0 / n[6].max(1) as f32
-            swimmer: n[18] as f32 / 64.0 / n[6].max(1) as f32
-            age: n[19] as f32 / n[6].max(1) as f32
-            biting: n[20] as f32 / n[6].max(1) as f32
+            speed: n[16] as f32 / 1000.0 / n[21].max(1) as f32
+            turn: n[17] as f32 / 1000.0 / n[21].max(1) as f32
+            swimmer: n[18] as f32 / 64.0 / n[21].max(1) as f32
+            age: n[19] as f32 / n[21].max(1) as f32
+            biting: n[20] as f32 / n[21].max(1) as f32
         }
     }
 }
@@ -802,8 +855,13 @@ pub struct Census {
     /// How many have each kind of part.
     pub mouths: u32
     pub muscles: u32
+    pub whips: u32
+    pub feelers: u32
+    /// How many swim, by muscle or whip, and how many of those have no mouth.
+    pub swimmers: u32
+    pub swimming_prey: u32
     pub eyes: u32
-    /// How many with muscles have eyes too, and, of all with muscles, the mean speed and turn a tick at their hardest, size
+    /// How many that swim have eyes too, and, of all that swim, the mean speed and turn a tick at their hardest, size
     /// and age.
     pub seers: u32
     pub speed: f32
@@ -840,10 +898,10 @@ impl Census {
         "died, no mouth: hunger {d[0]}, eaten {d[1]}, chance {d[2]}; with one: hunger {d[3]}, eaten {d[4]}, chance {d[5]}"
     }
 
-    /// How those with muscles are.
+    /// How those that swim are.
     pub fn swimmers(&self) -> string {
         let (speed, turn) = ((.speed * 1000.0).round() / 1000.0, (.turn * 1000.0).round() / 1000.0)
-        "swimmers {.muscles}, with eyes {.seers}, speed {speed}, turn {turn}, size {(.swimmer * 10.0).round() / 10.0}, age {.age.round()}, biting {(.biting * 100.0).round()}%"
+        "swimmers {.swimmers}, {.swimming_prey} with no mouth, whips {.whips}, feelers {.feelers}, with eyes {.seers}, speed {speed}, turn {turn}, size {(.swimmer * 10.0).round() / 10.0}, age {.age.round()}, biting {(.biting * 100.0).round()}%"
     }
 
     pub fn line(&self, tick: u32) -> string {

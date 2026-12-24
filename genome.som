@@ -6,7 +6,8 @@ use som::gpu
 pub @const SEGMENTS: usize = 16
 
 /// The kinds of segment: a leaf takes light and dissolved nutrients, an absorber soup, a mouth what it touches of other
-/// creatures; armour makes biting harder, a muscle pushes, an eye sees.
+/// creatures; armour makes biting harder, a muscle pushes, an eye sees. A whip is a thread that
+/// beats, enough to move a small body, and a feeler a bristle that feels others swim.
 pub @const EMPTY: u32 = 0
 pub @const LEAF: u32 = 1
 pub @const ABSORBER: u32 = 2
@@ -14,15 +15,21 @@ pub @const MOUTH: u32 = 3
 pub @const ARMOUR: u32 = 4
 pub @const MUSCLE: u32 = 5
 pub @const EYE: u32 = 6
+pub @const WHIP: u32 = 7
+pub @const FEELER: u32 = 8
 /// How many kinds mutation picks from, `LEAF` the first.
-pub @const KINDS: u32 = 6
+pub @const KINDS: u32 = 8
 
 /// What a brain is told (`Senses`), what it remembers from tick to tick, and what it decides (`Act`).
-pub @const SENSES: usize = 12
+pub @const SENSES: usize = 14
 pub @const MEMORY: usize = 4
+/// Both together: all that a brain hears.
+pub @const HEARS: usize = 18
 pub @const DECISIONS: usize = 3
 /// From each sense and memory to each memory, then from each to each decision.
-pub @const WIRES: usize = 112
+pub @const WIRES: usize = 126
+/// Where the wires to decisions start.
+pub @const DECIDING: usize = 72
 
 /// How often a child differs from its parent, for each of the changes a birth may make.
 @const CHANGES: u32 = 3
@@ -30,10 +37,14 @@ pub @const WIRES: usize = 112
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
 /// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
-@const BUDS: u32 = 16
+@const BUDS: u32 = 21
 @const REWIRE_CHANCE: f32 = 0.35
 @const SMALLEST: f32 = 0.4
 @const LARGEST: f32 = 4.0
+/// How wide whips and feelers are, and how long one that's new is.
+@const THINNEST: f32 = 0.06
+@const THICKEST: f32 = 0.15
+@const NEW_THREAD: f32 = 1.0
 @const STRONGEST: f32 = 4.0
 
 /// One part of a body. `parent` is the segment it grows from, always an earlier one.
@@ -52,19 +63,34 @@ pub struct Segment {
 @Copy
 pub struct Genome {
     pub segments: [Segment; 16]
-    pub wires: [f32; 112]
+    pub wires: [f32; 126]
 }
 
 pub @const NOTHING: Segment = Segment { kind: 0, parent: 0, angle: 0.0, length: 0.0, width: 0.0, mirror: 0 }
 
 /// The wire to decision `to` from sense or, after the senses, memory `from`.
-pub fn deciding(from: usize, to: usize) -> usize = 64 + from * DECISIONS + to
+pub fn deciding(from: usize, to: usize) -> usize = DECIDING + from * DECISIONS + to
 
 /// The wire to memory `to` from sense or, after the senses, memory `from`.
 pub fn remembering(from: usize, to: usize) -> usize = from * MEMORY + to
 
-/// Whether sense `from` takes an eye: which way it's lighter, and all about what's seen.
-pub fn by_eye(from: usize) -> bool = from == 5 || from == 6 || from >= 8 && from < SENSES
+/// The part that sense `from` takes: an eye for which way it's lighter and all about what's seen, a feeler for who swims
+/// near. `EMPTY` where any body will do.
+pub fn organ(from: usize) -> u32 {
+    if from == 5 || from == 6 || from >= 8 && from < 12 { EYE } else if from == 12 || from == 13 { FEELER } else {
+        EMPTY
+    }
+}
+
+/// `part` within the sizes its kind may have.
+fn fitted(part: Segment) -> Segment {
+    let mut fit = part
+    fit.length = part.length.clamp(SMALLEST, LARGEST)
+    fit.width = if part.kind == WHIP || part.kind == FEELER { part.width.clamp(THINNEST, THICKEST) } else {
+        part.width.clamp(SMALLEST, LARGEST)
+    }
+    fit
+}
 
 impl Genome {
     /// The common ancestor of everything: one small cell that lives on the soup. Its brain only says "go on": a muscle,
@@ -72,10 +98,10 @@ impl Genome {
     pub fn luca() -> Genome {
         let mut segments = [NOTHING; 16]
         segments[0] = Segment { kind: ABSORBER, parent: 0, angle: 0.0, length: 1.4, width: 1.4, mirror: 0 }
-        let mut wires = [0.0; 112]
-        wires[64] = 0.5
-        wires[65] = 0.5
-        wires[66] = 0.5
+        let mut wires = [0.0; 126]
+        wires[DECIDING] = 0.5
+        wires[DECIDING + 1] = 0.5
+        wires[DECIDING + 2] = 0.5
         Genome { segments, wires }
     }
 
@@ -119,23 +145,40 @@ impl Genome {
                 }
             }
         }
-        if !child.has(EYE) || !.has(EYE) {
-            // Nerves from an eye that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
-            for i in 0..WIRES {
-                let from = if i < 64 { i / MEMORY } else { (i - 64) / DECISIONS }
-                if by_eye(from) { child.wires[i] = 0.0 }
-            }
+        // Nerves from a part that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
+        let sees = .has(EYE) && child.has(EYE)
+        let feels = .has(FEELER) && child.has(FEELER)
+        for i in 0..WIRES {
+            let from = if i < DECIDING { i / MEMORY } else { (i - DECIDING) / DECISIONS }
+            let by = organ(from)
+            if by == EYE && !sees || by == FEELER && !feels { child.wires[i] = 0.0 }
         }
         if child.has(EYE) && !.has(EYE) {
             // A first eye is wired to the muscles of both sides, one to work harder as the other works less, by the side on
             // which it's lighter or something is. It's chance whether that turns the body toward it or away.
             let from: usize = if random.chance(0.5) { 6 } else { 9 }
-            let (right, left) = (deciding(from, 0), deciding(from, 1))
-            let strength = (random.next() - 0.5) * 3.0
+            child = child.steered(from, (random.next() - 0.5) * 3.0)
+        }
+        if child.has(FEELER) && !.has(FEELER) {
+            // A first feeler's goes there too, and how strongly it feels makes both sides work harder, or less.
+            child = child.steered(13, (random.next() - 0.5) * 3.0)
+            let strength = (random.next() - 0.5) * 6.0
+            let (right, left) = (deciding(12, 0), deciding(12, 1))
             if right < WIRES && left < WIRES {
                 child.wires[right] = strength
-                child.wires[left] = -strength
+                child.wires[left] = strength
             }
+        }
+        child
+    }
+
+    /// With sense `from` wired to the muscles of both sides, one to work harder as the other works less.
+    fn steered(&self, from: usize, strength: f32) -> Genome {
+        let mut child = *self
+        let (right, left) = (deciding(from, 0), deciding(from, 1))
+        if right < WIRES && left < WIRES {
+            child.wires[right] = strength
+            child.wires[left] = -strength
         }
         child
     }
@@ -151,9 +194,9 @@ impl Genome {
         let what = (pick >> 4) % 100
         if what < 45 {
             // Grown or shrunk a little.
-            part.length = (part.length * (0.7 + 0.6 * a)).clamp(SMALLEST, LARGEST)
-            part.width = (part.width * (0.7 + 0.6 * b)).clamp(SMALLEST, LARGEST)
-            child.segments[at] = part
+            part.length = part.length * (0.7 + 0.6 * a)
+            part.width = part.width * (0.7 + 0.6 * b)
+            child.segments[at] = fitted(part)
         } else if what < 58 {
             part.angle = part.angle + (a - 0.5) * 1.5
             child.segments[at] = part
@@ -163,7 +206,7 @@ impl Genome {
             part.kind = if a < INVENTION { LEAF + (b * KINDS as f32) as u32 % KINDS } else if like < SEGMENTS {
                 child.segments[like].kind
             } else { part.kind }
-            child.segments[at] = part
+            child.segments[at] = fitted(part)
         } else if what < 76 {
             if at > 0 { part.mirror = 1 - part.mirror }
             child.segments[at] = part
@@ -175,10 +218,10 @@ impl Genome {
                 part.mirror = if b < 0.3 { 1 } else { 0 }
                 if (pick >> 12) % 100 < BUDS {
                     part.kind = LEAF + (pick >> 20) % KINDS
-                    part.length = SMALLEST
-                    part.width = SMALLEST
+                    part.length = if part.kind == WHIP || part.kind == FEELER { NEW_THREAD } else { SMALLEST }
+                    part.width = 0.0
                 }
-                child.segments[count] = part
+                child.segments[count] = fitted(part)
             }
         } else if count > 1 {
             // The last is lost: nothing grows from it.

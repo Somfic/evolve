@@ -6,11 +6,15 @@ pub @const DENSITY: f32 = 8192.0
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
 /// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
-@const UPKEEP: [f32; 7] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0]
+@const UPKEEP: [f32; 9] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0]
 @const BRAIN_UPKEEP: f32 = 0.05
 /// How hard a unit of muscle pushes.
 @const PUSH: f32 = 0.5
-/// How much of that goes sideways when a muscle in the middle of a body, a tail, works on one side only.
+/// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
+/// body no faster than that, and one with much drag hardly at all.
+@const GRIP: f32 = 0.6
+pub @const LASH: f32 = 0.3
+/// How much of a push goes sideways when a muscle in the middle of a body, a tail, works on one side only.
 @const BEND: f32 = 0.4
 
 /// A grown part, a line with a round thickness, as the body lies facing +x, its first segment in the middle.
@@ -34,6 +38,8 @@ pub struct Traits {
     pub armour: f32
     pub muscle: f32
     pub eye: f32
+    pub whip: f32
+    pub feeler: f32
     pub area: f32
     /// Its area, with armour counted twice: what it takes to build, in units of `DENSITY`.
     pub weight: f32
@@ -42,6 +48,8 @@ pub struct Traits {
     /// How the water holds it back, going forward and sideways, and turning.
     pub drag: Vec2
     pub spin_drag: f32
+    /// How hard all its muscles and whips push together, whichever way: what moving costs goes by this, the same for both.
+    pub force: f32
     /// How its right and left muscles push it, and turn it.
     pub push_left: Vec2
     pub push_right: Vec2
@@ -115,9 +123,14 @@ impl Genome {
     }
 }
 
+impl Traits {
+    /// Whether it can push itself through the water.
+    pub fn swims(&self) -> bool = .muscle > 0.0 || .whip > 0.0
+}
+
 impl Shape {
     pub fn traits(&self, brain: f32) -> Traits {
-        let mut areas = [0.0; 7]
+        let mut areas = [0.0; 9]
         let mut t = Traits {
             leaf: 0.0
             absorber: 0.0
@@ -125,6 +138,9 @@ impl Shape {
             armour: 0.0
             muscle: 0.0
             eye: 0.0
+            whip: 0.0
+            feeler: 0.0
+            force: 0.0
             area: 0.0
             weight: 0.0
             upkeep: brain * BRAIN_UPKEEP
@@ -139,7 +155,7 @@ impl Shape {
         for i in 0..SEGMENTS {
             let p = .parts[i]
             break if p.kind == EMPTY
-            let kind = (p.kind as usize).min(6)
+            let kind = (p.kind as usize).min(8)
             let along = p.to - p.from
             let length = along.length
             let width = p.radius * 2.0
@@ -153,9 +169,13 @@ impl Shape {
             t.drag = t.drag
                 + vec2(length * way.y.abs() + width * way.x.abs(), length * way.x.abs() + width * way.y.abs())
             t.spin_drag += area * (middle.dot(middle) + length * length / 12.0)
-            if p.kind == MUSCLE {
+            if p.kind == MUSCLE || p.kind == WHIP {
                 // It beats against the water at its far end, which pushes the body the other way.
-                let push = way * (-area * PUSH)
+                let grip = if p.kind == WHIP { length * GRIP } else { 0.0 }
+                t.drag = t.drag + vec2(way.x.abs(), way.y.abs()) * grip
+                let force = if p.kind == WHIP { grip * LASH } else { area * PUSH }
+                t.force += force
+                let push = way * -force
                 let turn = middle.x * push.y - middle.y * push.x
                 let right = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }
                 t.push_right = t.push_right + push * right
@@ -164,7 +184,7 @@ impl Shape {
                 t.turn_left += turn * (1.0 - right)
                 // One in the middle bends to the side that works harder, which turns the body as a muscle on that side would.
                 if right == 0.5 {
-                    let bend = area * PUSH * BEND * p.to.x.abs()
+                    let bend = force * BEND * p.to.x.abs()
                     t.turn_right += bend
                     t.turn_left -= bend
                 }
@@ -176,6 +196,8 @@ impl Shape {
         t.armour = areas[4]
         t.muscle = areas[5]
         t.eye = areas[6]
+        t.whip = areas[7]
+        t.feeler = areas[8]
         t.weight = t.area + t.armour
         t
     }

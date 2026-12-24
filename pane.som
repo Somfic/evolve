@@ -25,6 +25,9 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         armour: 0.0
         muscle: 0.0
         eye: 0.0
+        whip: 0.0
+        feeler: 0.0
+        force: 0.0
         area: 0.0
         weight: 0.0
         upkeep: 0.0
@@ -37,7 +40,7 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         turn_right: 0.0
     }
     act: STILL
-    genome: Genome { segments: [NOTHING; 16], wires: [0.0; 112] }
+    genome: Genome { segments: [NOTHING; 16], wires: [0.0; 126] }
 }
 
 impl Portrait {
@@ -64,9 +67,9 @@ impl Portrait {
         if all <= 0.0 { vec3(0.0) } else { .creature.diet / all }
     }
 
-    prop swims: bool = .traits.muscle > 0.0
+    prop swims: bool = .traits.muscle > 0.0 || .traits.whip > 0.0
     /// Whether there's anything for its brain to decide.
-    pub prop thinks: bool = .traits.muscle > 0.0 || .traits.mouth > 0.0
+    pub prop thinks: bool = .swims || .traits.mouth > 0.0
 
     /// What to call it, by what it lives on.
     pub fn name(&self) -> string {
@@ -88,14 +91,15 @@ impl Portrait {
             "It lives on more than one kind of food."
         }
         let way = if !.swims {
-            "It has no muscles, so it goes where the current takes it."
+            "It has no muscle or whip, so it goes where the current takes it."
         } else if .traits.eye >= SPOT {
             "It swims, and has eyes that can tell its brain what is near, and which way it's lighter."
         } else if .traits.eye > 0.0 {
             "It swims, and has an eyespot: enough to tell which way it's lighter, and that something is near."
         } else { "It swims, but blind: it has no eyes." }
+        let wary = if .traits.feeler > 0.0 { " It feels others swim near." } else { "" }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
-        "{food} {way}{guard}"
+        "{food} {way}{wary}{guard}"
     }
 
     /// What it's doing this moment.
@@ -120,7 +124,9 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     3 => ("Mouth", "Bites what it touches")
     4 => ("Armour", "Makes it harder to bite")
     5 => ("Muscle", "Pushes it through the water")
-    _ => ("Eye", "Senses light and what is near")
+    6 => ("Eye", "Senses light and what is near")
+    7 => ("Whip", "Moves a small body cheaply")
+    _ => ("Feeler", "Feels others swimming near")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -138,9 +144,11 @@ impl Specimens {
         let mut traits: List<Traits> = List::empty()
         let mut parts: List<Part> = List::empty()
         let mut acts: List<Act> = List::empty()
-        for kind in 1..7 {
+        for kind in 1..9 {
             let mut genome = Genome::luca()
-            let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else { (1.3, 1.5) }
+            let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else if kind == 7 {
+                (2.4, 0.12)
+            } else if kind == 8 { (1.8, 0.15) } else { (1.3, 1.5) }
             genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
             let shape = genome.grown()
             for part in shape.parts { parts.push(part) }
@@ -155,7 +163,7 @@ impl Specimens {
         seen.acts = gpu.upload(acts.as_slice())
         let mut pictures: List<gpu::Texture> = List::empty()
         let mut handles: List<usize> = List::empty()
-        for _ in 0..6 {
+        for _ in 0..8 {
             let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
             handles.push(ui.image_of(picture))
             pictures.push(picture)
@@ -305,6 +313,7 @@ pub struct Panels {
     /// What it perceives, and the creature it sees, if it does.
     pub perceived: Perceived
     pub noticed: Portrait
+    pub felt: Portrait
     /// What was last done, like saving the world.
     pub note: string
 }
@@ -507,18 +516,25 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
 /// What it senses now.
 fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
     let p = &shown.perceived
+    let feels = if shown.followed { shown.followed.traits.feeler > 0.0 } else { false }
     let v = p.senses.values
     titled(
         ctx
         "What it senses"
         13.0
         FAINT
-        "All its brain is told. In the sea, the lit part is what its eyes cover, orange dots are where it tastes for dead matter, a yellow dot is where it is lighter, and an orange line and ring show what it sees."
+        "All its brain is told. In the sea, the lit part is what its eyes cover, orange dots are where it tastes for dead matter, a yellow dot is where it is lighter, and an orange line and ring show what it sees, and violet ones whose swimming it feels."
     )
     bar(ctx, "Brightness", v[2], vec3(1.0, 0.9, 0.3))
     bar(ctx, "Dead matter", v[3], NOTICED)
     sided(ctx, "More of it", v[4], "left", "right", NOTICED)
     if v[7] > 0.0 { bar(ctx, "Pain", v[7], vec3(0.95, 0.25, 0.25)) }
+    if p.felt != 0 {
+        let g = tree.species_of(&shown.felt.creature, p.felt - 1, shown.tick)
+        say(ctx, "Feels a {small(tree.groups.as_slice()[g as usize].name)} swim", 13.0, PLAIN, true)
+        bar(ctx, "How strongly", v[12], FELT)
+        sided(ctx, "Where", v[13], "left", "right", FELT)
+    } else if feels { say(ctx, "Feels nobody swimming near", 13.0, PLAIN) }
     if p.range <= 0.0 {
         say(ctx, "No eyes, so nothing of what is round it", 12.0, FAINT)
         return
@@ -654,7 +670,7 @@ fn genome(ctx: Ctx, genome: &Genome) {
             let tip = if strength < 0.02 { "{capital(heard(from))}: no effect on \"{decided(to)}\"" } else {
                 "{capital(heard(from))}: {much}{if wire > 0.0 { "urges on" } else { "holds back" }} \"{decided(to)}\""
             }
-            hinted(ctx, (100 + to * 16 + from) as i32, 11.0, 11.0, 2.0, colour, tip)
+            hinted(ctx, (100 + to * 32 + from) as i32, 10.0, 10.0, 2.0, colour, tip)
         }
         cui_box_end(ctx)
     }

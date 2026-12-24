@@ -68,6 +68,8 @@ fn amount(what: &gpu::Buffer<u32>, pos: Vec2) -> f32 {
 
 /// The colour of what the followed creature sees, here and in its panel.
 pub @const NOTICED: Vec3 = vec3(1.0, 0.55, 0.15)
+/// And of what it feels.
+pub @const FELT: Vec3 = vec3(0.74, 0.56, 1.0)
 
 /// What's added to the water at `pos` to show what the followed creature perceives there: what it can see is lit, as far
 /// round as its eyes go; the two places it tastes are dots, bright where there's food; and one yellow dot is on the side it
@@ -100,18 +102,18 @@ fn aware(seen: &Seen, pos: Vec2, pixel: f32) -> Vec3 {
     glow
 }
 
-/// How much of the line of sight is at `pos`, 0 to 1: dashes from the followed creature's eye to the ring round what it
-/// sees, going there, and an arrowhead.
-fn gaze(seen: &Seen, pos: Vec2, pixel: f32) -> f32 {
-    if seen.followed == 0 || seen.perceived.seen == 0 { return 0.0 }
-    let (i, j) = ((seen.followed - 1) as usize, (seen.perceived.seen - 1) as usize)
+/// How much of the line to `target`, a slot and 1, is at `pos`, 0 to 1: dashes from the followed creature's first part of
+/// kind `by`, its eye or feeler, to the ring round what that notices, going there, and an arrowhead.
+fn gaze(seen: &Seen, pos: Vec2, pixel: f32, target: u32, by: u32) -> f32 {
+    if seen.followed == 0 || target == 0 { return 0.0 }
+    let (i, j) = ((seen.followed - 1) as usize, (target - 1) as usize)
     let (me, other) = (seen.creatures.clamped(i), seen.creatures.clamped(j))
     let (mine, its) = (seen.traits.clamped(i), seen.traits.clamped(j))
     let mut eye = vec2(0.0)
     for k in 0..SEGMENTS {
         let part = seen.parts.clamped(i * SEGMENTS + k)
         break if part.kind == EMPTY
-        if part.kind == EYE {
+        if part.kind == by {
             eye = turned(part.to * scale_of(me, mine), seen.heading)
             break
         }
@@ -168,6 +170,10 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
                     let ring = (way.length - reach - 0.3).abs()
                     colour = colour.mix(vec3(1.0, 1.0, 0.7), 0.5 * (1.0 - ring.smoothstep(pixel * 0.5, pixel * 1.5)))
                 }
+                if seen.followed != 0 && seen.perceived.felt == i as u32 + 1 {
+                    let ring = (way.length - reach - 0.55).abs()
+                    colour = colour.mix(FELT, 0.9 * (1.0 - ring.smoothstep(pixel * 1.0, pixel * 2.2)))
+                }
                 if seen.followed != 0 && seen.perceived.seen == i as u32 + 1 {
                     let ring = (way.length - reach - 0.3).abs()
                     colour = colour.mix(NOTICED, 0.9 * (1.0 - ring.smoothstep(pixel * 1.0, pixel * 2.2)))
@@ -175,7 +181,9 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
             }
         }
     }
-    colour.mix(NOTICED, 0.9 * gaze(seen, pos, pixel))
+    let p = seen.perceived
+    colour = colour.mix(FELT, 0.9 * gaze(seen, pos, pixel, p.felt, FEELER))
+    colour.mix(NOTICED, 0.9 * gaze(seen, pos, pixel, p.seen, EYE))
 }
 
 /// Saves the part of the sea `across` wide round `middle`.
@@ -273,6 +281,7 @@ pub fn watch() {
     let mut last = NO_PORTRAIT
     let mut sensing: gpu::Buffer<Perceived> = gpu.buffer(1)
     let mut noticed = NO_PORTRAIT
+    let mut felt = NO_PORTRAIT
     let mut held = false
     // The panels as they last were, and whether the button went down on one.
     let mut answer = Answer::none_yet()
@@ -349,6 +358,9 @@ pub fn watch() {
             seen.time = (window.time() % 1000.0) as f32
             seen.heading = last.creature.heading - last.creature.spun * behind
             seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
+            if seen.perceived.felt != 0 {
+                felt = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.felt - 1)
+            }
             if seen.perceived.seen != 0 {
                 noticed = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.seen - 1)
             }
@@ -374,6 +386,7 @@ pub fn watch() {
             followed: if followed { last } else { none }
             perceived: seen.perceived
             noticed
+            felt
             note: "{note}"
         }
         ui.begin(&window)

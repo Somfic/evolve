@@ -70,7 +70,7 @@ fn mutants_are_whole() {
         for from in 0..SENSES {
             for to in 0..DECISIONS {
                 assert(
-                    genome.has(EYE) || !by_eye(from) || genome.wires[deciding(from, to)] == 0.0
+                    organ(from) == EMPTY || genome.has(organ(from)) || genome.wires[deciding(from, to)] == 0.0
                     "no eye, no nerve from it"
                 )
             }
@@ -174,6 +174,71 @@ fn a_blind_world_is_another_world() {
     let (one, other) = (a.census(&mut gpu), b.census(&mut gpu))
     assert(one.eyes > 0 && one.all_matter() == ALL_MATTER && other.all_matter() == ALL_MATTER, "all matter is there")
     assert(one.energy != other.energy, "seeing changed what they did")
+}
+
+@test
+fn a_whip_moves_a_small_body_and_hardly_a_big_one() {
+    let whip = Segment { kind: WHIP, parent: 0, angle: f32::PI, length: 1.5, width: 0.06, mirror: 0 }
+    let mut small = cell_with(&[whip])
+    let mut big = small
+    small.segments[0].length = 0.6
+    small.segments[0].width = 0.6
+    big.segments[0].length = 4.0
+    big.segments[0].width = 4.0
+    let speed = (genome: &Genome) => {
+        let t = genome.grown().traits(0.0)
+        (t.push_right.x + t.push_left.x) / t.drag.x
+    }
+    assert(speed(&small) > 0.1 && speed(&small) < LASH, "no faster than it beats: {speed(&small)}")
+    assert(speed(&big) < speed(&small) * 0.5, "a big one is slow: {speed(&big)}")
+}
+
+@test
+fn a_push_costs_the_same_from_a_whip_as_from_a_muscle() {
+    let whip = Segment { kind: WHIP, parent: 0, angle: f32::PI, length: 2.0, width: 0.06, mirror: 0 }
+    let muscle = Segment { kind: MUSCLE, parent: 0, angle: f32::PI, length: 1.0, width: 0.5, mirror: 0 }
+    for part in [whip, muscle] {
+        let t = cell_with(&[part]).grown().traits(0.0)
+        let push = (t.push_right + t.push_left).length
+        assert(push > 0.0 && (t.force - push).abs() < 0.001, "pays for {t.force}, pushes {push}")
+    }
+}
+
+@test
+fn a_feeler_feels_swimmers_and_not_drifters() {
+    let mut gpu = wgpu::Gpu::headless()
+    let feeler = Segment { kind: FEELER, parent: 0, angle: 0.0, length: 2.0, width: 0.15, mirror: 0 }
+    let whip = Segment { kind: WHIP, parent: 0, angle: f32::PI, length: 3.0, width: 0.06, mirror: 0 }
+    for swims in [false, true] {
+        let mut life = Life::new(&mut gpu, 3)
+        let body = gpu.upload(&[if swims { cell_with(&[feeler, whip]) } else { cell_with(&[feeler]) }])
+        gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
+        gpu.fill(&mut life.traits, (_i) => {
+            let genome = body.clamped(0)
+            genome.grown().traits(genome.brain())
+        })
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = body.clamped(0).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        // All in one place, so that there are others near.
+        let was = life.creatures
+        let mut near: gpu::Buffer<Creature> = gpu.buffer(SLOTS)
+        gpu.fill(&mut near, (i) => {
+            let mut c = was.clamped(i)
+            c.pos = vec2(500.0, 500.0) + (c.pos - vec2(512.0)) * 0.02
+            c.parent = 0
+            c.parent_born = 99
+            c
+        })
+        gpu.fill(&mut life.creatures, (i) => near.clamped(i))
+        life.find(&mut gpu)
+        run(&mut life, &mut gpu, 3)
+        let mut room: gpu::Buffer<Perceived> = gpu.buffer(1)
+        let felt = life.perceived(&mut gpu, &mut room, 5)
+        assert((felt.felt != 0) == swims, "only one who swims is felt")
+        assert((felt.senses.values[12] > 0.0) == swims, "and told of")
+    }
 }
 
 @test
