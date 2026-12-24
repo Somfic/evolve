@@ -22,8 +22,10 @@ pub @const FOUNDERS: usize = 1024
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
 @const BITE_RATE: f32 = 250.0
 @const ARMOUR_KEEPS: f32 = 0.9
-/// How much matter a unit of spike tears off who bites its owner, a tick. It's lost to the water, not to anyone.
+/// How much matter a unit of spike tears off who bites its owner, a tick, and how near a mouth has to be to it for that. It's
+/// lost to the water, not to anyone.
 @const PRICK: f32 = 2000.0
+@const POINTS: f32 = 0.3
 /// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
 @const STOLEN: f32 = 0.8
 /// Energy a unit of leaf makes a tick in full light.
@@ -717,6 +719,7 @@ fn splits(i: usize, c: Creature, body: Traits, claimed: &gpu::Buffer<u32>, tick:
 @Copy
 struct Around {
     pub creatures: gpu::Buffer<Creature>
+    pub genomes: gpu::Buffer<Genome>
     pub traits: gpu::Buffer<Traits>
     pub parts: gpu::Buffer<Part>
     pub starts: gpu::Buffer<u32>
@@ -725,6 +728,58 @@ struct Around {
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
     pub places: gpu::Buffer<Place>
+}
+
+/// Whether `i` leaves `j` alone, as one of its own kind.
+fn spared(a: &Around, i: usize, j: usize) -> bool {
+    let own = a.genomes.clamped(i)
+    own.spares == 1 && own.suits(&a.genomes.clamped(j))
+}
+
+/// How much spike of `j` the mouths of `i` are at, by area: whoever bites it on a bare side isn't hurt.
+fn pricked(
+    parts: &gpu::Scattered<Part>
+    i: usize
+    me: Creature
+    body: Traits
+    j: usize
+    other: Creature
+    its: Traits
+) -> f32 {
+    if its.spike <= 0.0 { return 0.0 }
+    let (scale, its_scale) = (scale_of(me, body), scale_of(other, its))
+    let mut area = 0.0
+    for m in 0..SEGMENTS {
+        let spike = parts.clamped(j * SEGMENTS + m)
+        break if spike.kind == EMPTY
+        continue if spike.kind != SPIKE
+        for k in 0..SEGMENTS {
+            let mouth = parts.clamped(i * SEGMENTS + k)
+            break if mouth.kind == EMPTY
+            continue if mouth.kind != MOUTH
+            let lips = wrapped(me.pos + turned(mouth.to * scale, me.heading))
+            let inside = turned(way_to(other.pos, lips), -other.heading)
+            let apart = from_line(inside, spike.from * its_scale, spike.to * its_scale) - spike.radius * its_scale
+            if apart < mouth.radius * scale + 0.15 + POINTS {
+                area += (spike.to - spike.from).length * spike.radius * 2.0 * its_scale * its_scale
+                break
+            }
+        }
+    }
+    area
+}
+
+/// How much spike body `j` has on the side that `side` points to, in its own directions, by area.
+fn spikes_toward(parts: &gpu::Buffer<Part>, j: usize, side: Vec2) -> f32 {
+    let mut area = 0.0
+    for m in 0..SEGMENTS {
+        let spike = parts.clamped(j * SEGMENTS + m)
+        break if spike.kind == EMPTY
+        if spike.kind == SPIKE && spike.to.dot(side) > spike.to.length * 0.5 {
+            area += (spike.to - spike.from).length * spike.radius * 2.0
+        }
+    }
+    area
 }
 
 /// What a mouth has hold of: the creature, and 1, or 0 for none, and how big that mouth is, full grown.
@@ -761,6 +816,7 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u3
                     let its = a.traits.clamped(j)
                     let its_scale = scale_of(other, its)
                     continue if way.length > its.reach * its_scale + gape
+                    continue if other.dead == 0 && spared(a, i, j)
                     continue if splits(j, other, its, &a.claimed, tick, seed)
                     let inside = turned(way, -other.heading)
                     for m in 0..SEGMENTS {
@@ -871,7 +927,8 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
                 if it.wake > 0.0 && touch > 0.0 && far < FARTHEST {
                     let wake = it.wake / far.max(1.0) * touch
                     if (wake > strongest || wake == strongest && it.slot + 1 < felt)
-                        && !related(me, i, a.creatures.clamped(j), j) {
+                        && !related(me, i, a.creatures.clamped(j), j)
+                        && !spared(a, i, j) {
                         strongest = wake
                         felt = it.slot + 1
                         felt_way = turned(way / far.max(0.001), -me.heading)
@@ -881,6 +938,7 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
                 if far < range && (counts < nearest || counts == nearest && it.slot + 1 < seen) {
                     let ahead = turned(way / far.max(0.001), -me.heading)
                     if !related(me, i, a.creatures.clamped(j), j)
+                        && !spared(a, i, j)
                         && faces(&a.parts, i, ahead, edge)
                         && in_sight(&a.places, me.pos, way) {
                         nearest = counts
@@ -900,7 +958,12 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
         values[9] = seen_way.y
         values[10] = (its.leaf / its.area.max(0.01) * 2.0 - 1.0) * clear
         values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0) * clear
-        values[14] = (its.spike / its.area.max(0.01) * 5.0).min(1.0) * clear
+        if its.spike > 0.0 {
+            let there = a.creatures.clamped(j)
+            let to_me = way_to(there.pos, me.pos)
+            let side = turned(to_me / to_me.length.max(0.001), -there.heading)
+            values[14] = (spikes_toward(&a.parts, j, side) / its.area.max(0.01) * 8.0).min(1.0) * clear
+        }
     }
     if felt != 0 {
         values[12] = strongest.min(1.0)
@@ -1107,6 +1170,7 @@ impl Life {
 
     fn around(&self) -> Around = Around {
         creatures: .creatures
+        genomes: .genomes
         traits: .traits
         parts: .parts
         starts: .where_.starts
@@ -1469,7 +1533,7 @@ impl Life {
             if act.target != 0 {
                 let j = (act.target - 1) as usize
                 let its = traits.clamped(j)
-                torn = ((its.spike * grown(now.clamped(j), its) * PRICK) as u32).min(c.matter - taken)
+                torn = ((pricked(&parts, i, c, body, j, now.clamped(j), its) * PRICK) as u32).min(c.matter - taken)
             }
             let mut left = c
             left.hurt = (taken + torn) as f32 / c.matter as f32
@@ -1799,6 +1863,7 @@ impl Life {
                 counts.max(42, c.height)
                 if body.grips > 1.0 { counts.add(43, 1) }
                 if body.legs > 0.0 { counts.add(46, 1) }
+                if body.mouth > 0.0 && genomes.clamped(i).spares == 1 { counts.add(47, 1) }
                 if c.strain != HEALTHY { counts.add(40, 1) }
                 if c.pos.y < 4.0 && body.leaf > 0.0 { counts.add(37, 1) }
                 if body.brain > 0.0 {
@@ -1869,6 +1934,7 @@ impl Life {
             holdfasts: n[38]
             holding: n[41]
             legged: n[46]
+            sparing: n[47]
             bodies: n[44]
             highest: n[42]
             two_grips: n[43]
@@ -1931,6 +1997,8 @@ pub struct Census {
     pub holding: u32
     /// How many have legs.
     pub legged: u32
+    /// How many with a mouth spare their own kind.
+    pub sparing: u32
     /// How many dead ones there are, whole still.
     pub bodies: u32
     pub highest: u32
@@ -1983,7 +2051,7 @@ impl Census {
 
     /// How much oxygen there is, and who uses it.
     pub fn air(&self) -> string {
-        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}; spikes {.spiky}; floats {.floats}, leaves at the surface {.afloat}, grips {.holdfasts}, two {.two_grips}, holding on {.holding}, highest colony {.highest}; ill {.ill}, ever {.been_ill}; dead bodies {.bodies}; with legs {.legged}"
+        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}; spikes {.spiky}; floats {.floats}, leaves at the surface {.afloat}, grips {.holdfasts}, two {.two_grips}, holding on {.holding}, highest colony {.highest}; ill {.ill}, ever {.been_ill}; dead bodies {.bodies}; with legs {.legged}, sparing their kind {.sparing}"
     }
 
     /// How those that swim are.

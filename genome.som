@@ -51,6 +51,8 @@ pub @const DECIDING: usize = 324
 @const CHANGE_CHANCE: f32 = 0.12
 /// How often a child is keener to mix genes than its parent, or less so.
 @const MIXES_CHANCE: f32 = 0.05
+/// How often a child bites its own kind if its parent doesn't, or the other way round.
+@const SPARES_CHANCE: f32 = 0.01
 /// How many ways bodies differ to a disease, and how often a child differs from its parent in one.
 pub @const GUARDS: u32 = 12
 @const GUARD_CHANCE: f32 = 0.04
@@ -92,6 +94,8 @@ pub struct Genome {
     pub mixes: f32 = 0.0
     /// What its body is like to a disease, a bit for each of `GUARDS` ways: one that fits it closely can live in it.
     pub guard: u32 = 0
+    /// 1 if it doesn't bite, or look at, its own kind: those it could have a child with. The first one did.
+    pub spares: u32 = 0
     /// How strong all its nerves are together, which have to be kept alive.
     pub nerves: f32 = 1.5
 }
@@ -190,6 +194,7 @@ impl Genome {
         let mut child = *self
         child.segments = [NOTHING; 16]
         if random.chance(0.5) { child.mixes = other.mixes }
+        if random.chance(0.5) { child.spares = other.spares }
         let whose = random.next_u32()
         child.guard = .guard & whose | other.guard & (whose ^ 4294967295)
         let count = child.given(self, other, 0, true, random)
@@ -231,6 +236,7 @@ impl Genome {
             }
         }
         if random.chance(GUARD_CHANCE) { child.guard = child.guard ^ (1 as u32 << random.below(GUARDS)) }
+        if random.chance(SPARES_CHANCE) { child.spares = 1 - child.spares }
         if random.chance(MIXES_CHANCE) { child.mixes = (child.mixes + random.next() - 0.5).clamp(0.0, 1.0) }
         child
     }

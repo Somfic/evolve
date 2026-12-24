@@ -496,8 +496,10 @@ fn spikes_hurt_who_bites_them() {
     let mut gpu = wgpu::Gpu::headless()
     let biter = cell_with(&[Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }])
     let spike = Segment { kind: SPIKE, parent: 0, angle: 0.0, length: 1.0, width: 0.3, mirror: 0 }
-    let mut hurt = [0.0; 2]
-    for spiky, k in [cell_with(&[]), cell_with(&[spike])] {
+    let mut hurt = [0.0; 3]
+    let ways = [0.0, f32::PI, 0.0]
+    for spiky, k in [cell_with(&[]), cell_with(&[spike]), cell_with(&[spike])] {
+        let faces = ways[k]
         let mut life = Life::new(&mut gpu, 3, Rules { places: false })
         let bodies = gpu.upload(&[biter, spiky])
         gpu.fill(&mut life.genomes, (i) => bodies.clamped(i))
@@ -508,7 +510,9 @@ fn spikes_hurt_who_bites_them() {
         })
         gpu.fill(&mut life.creatures, (i) => {
             let mut c = Creature { matter: 8000, energy: 8000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
-            c.pos = vec2(500.0 + i as f32 * 1.5, 500.0)
+            c.pos = vec2(500.0 + i as f32 * 2.4, 500.0)
+            // Its spike points at the mouth, or away.
+            if i == 1 { c.heading = faces }
             if i > 1 { NOBODY } else { c }
         })
         life.find(&mut gpu)
@@ -522,6 +526,40 @@ fn spikes_hurt_who_bites_them() {
         hurt[k] = after[0].hurt
     }
     assert(hurt[0] == 0.0 && hurt[1] > 0.0, "and is hurt only by spikes: {hurt[0]}, {hurt[1]}")
+    assert(hurt[2] == 0.0, "and not when it bites the bare side: {hurt[2]}")
+}
+
+@test
+fn some_spare_their_own_kind() {
+    let mut gpu = wgpu::Gpu::headless()
+    let biter = cell_with(&[Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }])
+    let mut kind = biter
+    kind.spares = 1
+    let mut leaf = Genome::luca()
+    leaf.segments[0].kind = LEAF
+    // One that bites its own, one that doesn't, and that one next to a stranger.
+    for one, k in [biter, kind, kind] {
+        let mut life = Life::new(&mut gpu, 3, Rules { places: false })
+        let bodies = gpu.upload(&[one, if k == 2 { leaf } else { one }])
+        gpu.fill(&mut life.genomes, (i) => bodies.clamped(i))
+        gpu.fill(&mut life.traits, (i) => bodies.clamped(i).grown().traits(0.0))
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = bodies.clamped(i / SEGMENTS).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        gpu.fill(&mut life.creatures, (i) => {
+            let c = Creature { matter: 8000, energy: 8000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
+            if i > 1 { NOBODY } else { Creature { pos: vec2(500.0 + i as f32 * 1.5, 500.0), ..c } }
+        })
+        life.find(&mut gpu)
+        life.step(&mut gpu)
+        let mut after = [NOBODY; 2]
+        let from = life.creatures
+        let mut two: gpu::Buffer<Creature> = gpu.buffer(2)
+        gpu.fill(&mut two, (i) => from.clamped(i))
+        gpu.read(&two, &mut after)
+        assert((after[1].hurt > 0.0) == (k != 1), "case {k}: {after[1].hurt}")
+    }
 }
 
 @test

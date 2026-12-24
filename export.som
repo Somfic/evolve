@@ -37,7 +37,7 @@ use wgpu
     "how big what it sees is"
     "how strongly it feels a swimmer"
     "the swimmer it feels being to its right"
-    "how spiky what it sees is"
+    "how spiky the side is that what it sees has turned to it"
 ]
 /// The same in a word or two.
 @const HEARD_SHORT: [string; 15] = [
@@ -100,7 +100,7 @@ fn as_json(p: &Portrait, wires: &[f32; 432], species: u32, tree: &Taxonomy, tick
         brain = "{brain}{if to == 0 { "" } else { ",\n" }}    \"{decided(to)}\": {{ {said} }}"
     }
     let diet = p.diet()
-    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"parents\": {if p.creature.other != 0 { 2 } else { 1 }},\n  \"mixes_genes\": {short(p.genome.mixes)},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain_cells\": {cells},\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
+    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"parents\": {if p.creature.other != 0 { 2 } else { 1 }},\n  \"mixes_genes\": {short(p.genome.mixes)},\n  \"spares_its_kind\": {p.genome.spares == 1},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain_cells\": {cells},\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
 }
 
 /// Writes the creature in `slot` to a `.json` and a `.png` of one name, which it gives.

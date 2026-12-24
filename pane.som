@@ -146,7 +146,10 @@ impl Portrait {
             guard
         }
         let guard = if .traits.legs > 0.0 { "{guard} It has legs, to walk on rock with." } else { guard }
-        let guard = if .traits.spike > 0.0 { "{guard} Its spikes hurt whoever bites it." } else { guard }
+        let guard = if .traits.spike > 0.0 { "{guard} Its spikes hurt whoever bites it there." } else { guard }
+        let guard = if .traits.mouth > 0.0 && .genome.spares == 1 { "{guard} It doesn't bite its own kind." } else {
+            guard
+        }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
             " Of its children, {(mixes * 100.0).round()}% have genes of one like it near too, if there is one."
@@ -698,7 +701,7 @@ fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
     sided(ctx, "Where", v[9], "left", "right", NOTICED)
     sided(ctx, "Looks", v[10], "fleshy", "leafy", colour_of(LEAF))
     sided(ctx, "Its size", v[11], "smaller", "bigger", vec3(0.45, 0.70, 0.95))
-    if v[14] > 0.0 { bar(ctx, "Its spikes", v[14], colour_of(SPIKE)) }
+    if v[14] > 0.0 { bar(ctx, "Spikes on this side", v[14], colour_of(SPIKE)) }
 }
 
 /// A name, and a bar from the middle to either side, as far as `value`, -1 to 1, with what that side is called.
