@@ -337,8 +337,8 @@ pub struct Rewiring {
     at: [usize; 3]
     by: [f32; 3]
     cut: [bool; 3]
-    /// The sense of a first eye that steers, 0 for none, and how strongly.
-    eyed: usize
+    /// Whether it has a first eye, and how strongly that steers.
+    eyed: bool
     eye: f32
     /// Whether it has a first feeler, and how strongly that steers by side and by how much it feels.
     felt: bool
@@ -359,13 +359,17 @@ impl Rewiring {
             at: [WIRES; 3]
             by: [0.0; 3]
             cut: [false; 3]
-            eyed: 0
-            eye: (random.next() - 0.5) * 3.0
+            eyed: child.has(EYE) && !before.has(EYE)
+            eye: 0.3 + random.next()
             felt: child.has(FEELER) && !before.has(FEELER)
             side: (random.next() - 0.5) * 3.0
             much: (random.next() - 0.5) * 6.0
         }
-        if child.has(EYE) && !before.has(EYE) { new.eyed = if random.chance(0.5) { 6 } else { 9 } }
+        if new.eyed {
+            // Which side has to work harder to turn right goes by where on the body its muscles are.
+            let body = child.grown().traits(0.0)
+            if body.turn_right < body.turn_left { new.eye = -new.eye }
+        }
         if mutation && random.chance(REWIRE_CHANCE) {
             for n in 0..3 {
                 // One it has, or could have.
@@ -402,9 +406,9 @@ impl Rewiring {
             if random.below(DECISIONS as u32) as usize == to { now = (random.next() - 0.5) * 2.0 }
         }
         if into_cell { return now }
-        // A first eye is wired to the muscles of both sides, one to work harder as the other works less, by the side on which
-        // it's lighter or something is. It's chance whether that turns the body toward it or away.
-        if .eyed != 0 && from == .eyed && to < 2 { now = if to == 0 { .eye } else { -.eye } }
+        // A first eye is wired to the muscles of both sides, one to work harder as the other works less, so that the body turns
+        // to what it sees. Any other way it's of no use to anyone at first; later changes can make it one to flee by.
+        if .eyed && from == 9 && to < 2 { now = if to == 0 { .eye } else { -.eye } }
         // A first feeler's goes there too, and how strongly it feels makes both sides work harder, or less.
         if .felt && from == 13 && to < 2 { now = if to == 0 { .side } else { -.side } }
         if .felt && from == 12 && to < 2 { now = .much }

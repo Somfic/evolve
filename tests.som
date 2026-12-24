@@ -1051,21 +1051,27 @@ fn groups_nest_and_keep_their_names() {
 }
 
 @test
-fn a_first_eye_steers_either_way() {
+fn a_first_eye_turns_a_body_to_what_it_sees() {
     let mut random = Random::new(8)
-    let mut toward: u32 = 0
-    let mut away: u32 = 0
-    for _ in 0..200000 {
-        let heir = Heir::first().child(&mut random)
-        let child = heir.genome
-        continue if !child.has(EYE)
-        for from in [6, 9] {
-            let (right, left) = (heir.wires[deciding(from, 0)], heir.wires[deciding(from, 1)])
-            assert(right == -left, "one side works harder as the other works less")
-            if right > 0.0 { toward += 1 }
-            if right < 0.0 { away += 1 }
+    let mut eyes: u32 = 0
+    let mut other_way: u32 = 0
+    // A tail, and one that beats on each side.
+    for angle, k in [f32::PI, 2.5, 1.2] {
+        let mut parent = Heir::first()
+        parent.genome = cell_with(
+            &[Segment { kind: MUSCLE, parent: 0, angle, length: 1.0, width: 0.5, mirror: if k == 0 { 0 } else { 1 } }]
+        )
+        for _ in 0..40000 {
+            let heir = parent.child(&mut random)
+            continue if !heir.genome.has(EYE)
+            let (right, left) = (heir.wires[deciding(9, 0)], heir.wires[deciding(9, 1)])
+            let body = heir.genome.grown().traits(0.0)
+            assert(right == -left && right != 0.0, "one side works harder as the other works less")
+            assert((body.turn_right * right + body.turn_left * left) >= 0.0, "to the side it sees something on")
+            eyes += 1
+            if right < 0.0 { other_way += 1 }
         }
     }
-    assert(toward + away > 100, "eyes come about")
-    assert(toward < away * 2 && away < toward * 2, "{toward} one way and {away} the other")
+    assert(eyes > 100, "eyes come about: {eyes}")
+    assert(other_way > 0 && other_way < eyes, "whichever side that takes: {other_way} of {eyes}")
 }
