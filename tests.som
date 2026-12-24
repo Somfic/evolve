@@ -1,0 +1,199 @@
+@draft file
+//! The rules that keep the world honest, checked by running it.
+use som::c
+use som::gpu
+use wgpu
+
+@const ALL_MATTER: u64 = CELLS as u64 * MATTER_PER_CELL as u64
+
+fn run(life: &mut Life, gpu: &mut wgpu::Gpu, ticks: u32) {
+    for _ in 0..ticks { life.step(gpu) }
+}
+
+@test
+fn matter_is_never_made_or_lost() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 1)
+    assert(life.census(&mut gpu).all_matter() == ALL_MATTER, "all there at the start")
+    for part in 0..10 {
+        run(&mut life, &mut gpu, 1000)
+        let census = life.census(&mut gpu)
+        assert(census.all_matter() == ALL_MATTER, "after {(part + 1) * 1000}: {census.all_matter()} of {ALL_MATTER}")
+    }
+    assert(life.census(&mut gpu).alive > 1000, "and it was alive")
+}
+
+@test
+fn without_the_sun_energy_only_runs_out() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 2, Rules { sun: false })
+    let mut before = life.census(&mut gpu).all_energy()
+    for _ in 0..40 {
+        run(&mut life, &mut gpu, 50)
+        let now = life.census(&mut gpu).all_energy()
+        assert(now <= before, "{now} from {before}")
+        before = now
+    }
+}
+
+@test
+fn the_same_seed_gives_the_same_world() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut a = Life::new(&mut gpu, 3)
+    let mut b = Life::new(&mut gpu, 3)
+    run(&mut a, &mut gpu, 2000)
+    run(&mut b, &mut gpu, 2000)
+    let (one, other) = (a.census(&mut gpu), b.census(&mut gpu))
+    assert(one.alive == other.alive && one.matter == other.matter && one.energy == other.energy, "the same")
+    assert(
+        one.nutrient == other.nutrient
+            && one.detritus == other.detritus
+            && one.by_light == other.by_light
+            && one.muscles == other.muscles
+        "all of it"
+    )
+}
+
+@test
+fn mutants_are_whole() {
+    let mut random = Random::new(5)
+    let mut genome = Genome::luca()
+    for _ in 0..20000 {
+        genome = genome.mutated(&mut random)
+        let count = genome.count()
+        assert(count >= 1 && count <= SEGMENTS, "it has a body")
+        for part, i in genome.segments {
+            assert((part.kind != EMPTY) == (i < count), "segments are kept together")
+            assert(i == 0 || i >= count || (part.parent as usize) < i, "each grows from an earlier one")
+        }
+        assert(genome.grown().traits(genome.brain()).area > 0.0, "and it has a size")
+    }
+}
+
+@test
+fn shares_never_come_to_more_than_there_is() {
+    let mut random = Random::new(9)
+    for _ in 0..20000 {
+        let there = random.below(2000000)
+        let mut asked: u32 = 0
+        let mut each: List<u32> = List::empty()
+        for _ in 0..40 {
+            let want = random.below(200000)
+            each.push(want)
+            asked += want
+        }
+        let mut given: u32 = 0
+        for want in &each { given += (want as f32 * share_of(there, asked)) as u32 }
+        assert(given <= there, "{given} of {there}")
+    }
+}
+
+@test
+fn a_window_with_no_size_leaves_the_camera_where_it_was() {
+    let start = Camera::whole()
+    for size in [vec2(0.0, 800.0), vec2(1280.0, 0.0), vec2(0.0, 0.0)] {
+        let after = start.moved(size, vec2(0.3, 0.7), 1.0, vec2(5.0, 5.0))
+        assert(after.middle == start.middle && after.across == start.across, "nothing moved")
+    }
+    let zoomed = start.moved(vec2(1280.0, 800.0), vec2(0.25, 0.75), 2.0, vec2(0.0))
+    assert(zoomed.across < start.across, "the wheel zooms in")
+    // The place under the mouse is where it was.
+    let from_middle = vec2(-0.25, 0.25 * 800.0 / 1280.0)
+    let moved = zoomed.middle + from_middle * zoomed.across - start.middle - from_middle * start.across
+    assert(moved.length < 0.01, "{moved.length} apart")
+}
+
+fn cell_with(parts: &[Segment]) -> Genome {
+    let mut genome = Genome::luca()
+    for part, i in parts {
+        if i + 1 < SEGMENTS { genome.segments[i + 1] = part }
+    }
+    genome
+}
+
+@test
+fn a_mirrored_pair_swims_straight_and_one_alone_turns() {
+    let fin = Segment { kind: MUSCLE, parent: 0, angle: 2.5, length: 1.0, width: 0.5, mirror: 1 }
+    let pair = cell_with(&[fin]).grown().traits(0.0)
+    let forward = pair.push_left + pair.push_right
+    assert(forward.x > 0.1 && forward.y.abs() < 0.0001, "both push it on")
+    assert((pair.turn_left + pair.turn_right).abs() < 0.0001, "and not round")
+    assert(pair.turn_left.abs() > 0.01, "but it can steer with one")
+    let alone = cell_with(&[Segment { mirror: 0, ..fin }]).grown().traits(0.0)
+    assert((alone.turn_left + alone.turn_right).abs() > 0.01, "one alone turns it")
+}
+
+@test
+fn bodies_stay_within_reach() {
+    let mut random = Random::new(11)
+    let mut genome = Genome::luca()
+    for _ in 0..20000 {
+        genome = genome.mutated(&mut random)
+        assert(genome.grown().traits(0.0).reach <= REACH + 0.001, "no further")
+    }
+}
+
+@test
+fn a_saved_world_goes_on_as_if_it_had_not_been() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut a = Life::new(&mut gpu, 4)
+    let mut tree = Taxonomy::new(&mut gpu, &a)
+    for _ in 0..3000 {
+        a.step(&mut gpu)
+        tree.watch(&mut gpu, &a)
+    }
+    let path = "/tmp/evolve-test-{c::getpid()}.world"
+    save_world(&mut gpu, &a, &tree, "{path}") else e => @fail "{e}"
+    let (mut b, mut other) = open_world(&mut gpu, "{path}") else e => @fail "{e}"
+    c::remove(path.c_str)
+    for _ in 0..1000 {
+        a.step(&mut gpu)
+        tree.watch(&mut gpu, &a)
+        b.step(&mut gpu)
+        other.watch(&mut gpu, &b)
+    }
+    assert(a.census(&mut gpu).line(1) == b.census(&mut gpu).line(1), "the same creatures")
+    assert(b.census(&mut gpu).all_matter() == ALL_MATTER, "and all of the matter")
+    assert(tree.outline(SPECIES) == other.outline(SPECIES), "and the same species")
+}
+
+@test
+fn groups_nest_and_keep_their_names() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 5)
+    let mut tree = Taxonomy::new(&mut gpu, &life)
+    let mut names: List<string> = List::empty()
+    for _ in 0..40 {
+        for _ in 0..ERA {
+            life.step(&mut gpu)
+            tree.watch(&mut gpu, &life)
+        }
+        for name, g in names.as_slice() { assert(tree.groups.as_slice()[g].name == *name, "{*name} kept its name") }
+        names.clear()
+        for group in tree.groups.as_slice() { names.push("{group.name}") }
+    }
+    let mut inside: List<u32> = List::empty()
+    for _ in tree.groups.as_slice() { inside.push(0) }
+    for group, g in tree.groups.as_slice() {
+        if group.rank > 0 {
+            assert(tree.groups.as_slice()[group.within as usize].rank + 1 == group.rank, "{group.name} is a rank below")
+            inside[group.within as usize] += group.alive
+        }
+        for other, h in tree.groups.as_slice() {
+            assert(g == h || group.name != other.name, "{group.name} is one group")
+        }
+    }
+    for group, g in tree.groups.as_slice() {
+        if group.rank < SPECIES {
+            assert(inside.as_slice()[g] == group.alive, "all of {group.name} is in what's in it")
+        }
+    }
+    // Counted at the last era, which the census isn't.
+    while life.tick % ERA != 0 {
+        life.step(&mut gpu)
+        tree.watch(&mut gpu, &life)
+    }
+    let mut everyone: u32 = 0
+    for group in tree.groups.as_slice() { if group.rank == 0 { everyone += group.alive } }
+    assert(everyone == life.census(&mut gpu).alive, "everyone is in a kingdom")
+}

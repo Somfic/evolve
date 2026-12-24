@@ -1,0 +1,59 @@
+//! Evolution in a sea, watched in a window. With `EVOLVE_TICKS=20000` it runs without one, says how things went, and
+//! `EVOLVE_SHOT=sea.png` then saves pictures. `EVOLVE_SAVE=file` keeps the world it ends with, and `EVOLVE_LOAD=file` goes on
+//! from one, with or without a window. `EVOLVE_SEED=2` is another world.
+use som::c
+use som::io
+use wgpu
+
+/// The number in an environment variable.
+fn number(name: string, fallback: u32) -> u32 {
+    let text: string? = io::get_env(name)
+    let text = text else return fallback
+    u32::parse(text) else fallback
+}
+
+fn now_ms() -> f64 {
+    let mut t: c::Timespec = zeroed()
+    c::clock_gettime(c::CLOCK_MONOTONIC, &mut t)
+    t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1000000.0
+}
+
+/// The world `EVOLVE_LOAD` names, or a new one.
+pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
+    let path: string? = io::get_env("EVOLVE_LOAD")
+    if path { return open_world(gpu, path) else e => @fail "{e}" }
+    let life = Life::new(gpu, number("EVOLVE_SEED", 1))
+    let tree = Taxonomy::new(gpu, &life)
+    (life, tree)
+}
+
+fn main() {
+    let ticks = number("EVOLVE_TICKS", 0)
+    if ticks == 0 {
+        watch()
+        return
+    }
+    let mut gpu = wgpu::Gpu::headless()
+    let (mut life, mut tree) = first_world(&mut gpu)
+    println(life.census(&mut gpu).line(life.tick))
+    let part = (ticks / 20).max(1)
+    for _ in 0..20 {
+        let start = now_ms()
+        for _ in 0..part {
+            life.step(&mut gpu)
+            tree.watch(&mut gpu, &life)
+        }
+        let census = life.census(&mut gpu)
+        let speed = part as f64 * 1000.0 / (now_ms() - start)
+        println("{census.line(life.tick)}, {speed.round()} ticks/s")
+    }
+    let (species, ever) = tree.how_many(SPECIES)
+    println("{species} species alive of {ever} there have been, {tree.remembered()} ancestors kept\n{tree.outline(2)}")
+    let shot: string? = io::get_env("EVOLVE_SHOT")
+    if shot {
+        save(&mut gpu, &life, vec2(SIZE * 0.5), SIZE, shot)
+        save(&mut gpu, &life, vec2(SIZE * 0.5), 96.0, "close-{shot}")
+    }
+    let path: string? = io::get_env("EVOLVE_SAVE")
+    if path { save_world(&mut gpu, &life, &tree, path) else e => println("{e}") }
+}

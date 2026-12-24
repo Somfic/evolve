@@ -1,0 +1,761 @@
+//! The creatures, and one tick of their lives. Every rule here moves matter or spends energy; none makes matter, and
+//! only light brings energy in.
+use som::gpu
+use som::mem
+use wgpu
+
+/// How many ticks apart ancestors are noted: `Creature::ancestor` is counted from the last tick this divides.
+pub @const ERA: u32 = 256
+
+/// Room for creatures: well past what the matter in the sea makes, so that the sea is what limits them.
+pub @const SLOTS: usize = 262144
+pub @const FOUNDERS: usize = 512
+
+/// Uptake for each unit of area, a tick.
+@const NUTRIENT_RATE: f32 = 40.0
+@const DETRITUS_RATE: f32 = 40.0
+/// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
+@const BITE_RATE: f32 = 500.0
+@const ARMOUR_KEEPS: f32 = 0.9
+/// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
+@const STOLEN: f32 = 0.8
+/// Energy a unit of leaf makes a tick in full light.
+@const LIGHT_YIELD: f32 = 64.0
+/// Building a unit of matter into a body costs one energy, which it holds; burning it gives back only this much.
+@const BURN_YIELD: f32 = 0.8
+/// Energy a unit of muscle spends a tick at its hardest.
+@const EFFORT: f32 = 24.0
+/// Energy a unit of body area can keep.
+@const STORE: f32 = 8192.0
+/// The chance of dying each tick whatever happens.
+@const HAZARD: f32 = 0.0002
+/// Bitten down to less than this part of a whole body, it dies.
+@const MORTAL: f32 = 0.2
+/// The fastest anything goes, and turns, in a tick.
+@const FASTEST: f32 = 0.8
+@const FASTEST_TURN: f32 = 0.25
+/// How far an eye of a unit sees; one bigger by so much as the square root sees further, to `FARTHEST`.
+@const SIGHT: f32 = 12.0
+@const FARTHEST: f32 = 16.0
+/// How much of what's round it an eye sees: the cosine of half its angle.
+@const EYE_EDGE: f32 = 0.4
+
+/// A creature. Which one it is, is its slot and the tick it was `born`, together.
+@Copy
+pub struct Creature {
+    pub pos: Vec2
+    /// Which way it faces, radians.
+    pub heading: f32
+    /// What its body is made of: 0 for an empty slot.
+    pub matter: u32
+    pub energy: u32
+    pub born: u32
+    /// Its parent, by slot and birth.
+    pub parent: u32
+    pub parent_born: u32
+    /// The slot of its ancestor, or itself, as things were at the last `ERA`.
+    pub ancestor: u32
+    /// How many generations from the first.
+    pub generation: u32
+    /// What part of it was bitten off last tick.
+    pub hurt: f32
+    /// What it's lived on of late, energy from light, the dead and the living.
+    pub diet: Vec3
+    /// How it moved and turned in the last tick.
+    pub moved: Vec2
+    pub spun: f32
+}
+
+pub @const NOBODY: Creature = Creature {
+    pos: vec2(0.0, 0.0)
+    heading: 0.0
+    matter: 0
+    energy: 0
+    born: 0
+    parent: 0
+    parent_born: 0
+    ancestor: 0
+    generation: 0
+    hurt: 0.0
+    diet: vec3(0.0, 0.0, 0.0)
+    moved: vec2(0.0, 0.0)
+    spun: 0.0
+}
+
+/// What a creature asks of its cell this tick, before knowing what others ask.
+@Copy
+pub struct Wants {
+    pub leaf: f32
+    pub nutrient: u32
+    pub detritus: u32
+}
+
+/// How much of its body is grown, 0 to 1.
+pub fn grown(c: Creature, traits: Traits) -> f32 = (c.matter as f32 / (traits.weight * DENSITY).max(1.0)).min(1.0)
+
+/// How long its parts are for their full length.
+pub fn scale_of(c: Creature, traits: Traits) -> f32 = grown(c, traits).sqrt()
+
+/// The matter a body has when it splits: twice what it takes to be whole.
+fn full(traits: Traits) -> f32 = traits.weight * DENSITY * 2.0
+
+pub fn wants(c: Creature, traits: Traits) -> Wants {
+    let size = grown(c, traits)
+    let leaf = traits.leaf * size
+    let room = (full(traits) - c.matter as f32).max(0.0)
+    // Growing from nutrients is paid for with energy, never the last of it.
+    let affordable = c.energy as f32 * 0.5
+    Wants {
+        leaf
+        nutrient: (leaf * NUTRIENT_RATE).min(room).min(affordable) as u32
+        detritus: (traits.absorber * size * DETRITUS_RATE) as u32
+    }
+}
+
+/// What part of what's asked for is given, `asked` being what all ask together: a hair less than there is, so that
+/// rounding never gives out more.
+pub fn share_of(there: u32, asked: u32) -> f32 = if asked <= there { 1.0 } else {
+    there as f32 / asked as f32 * 0.9999
+}
+
+/// What a creature got this tick. `flesh` and `stolen` are matter and energy bitten off others.
+@Copy
+pub struct Got {
+    pub light: f32
+    pub nutrient: u32
+    pub detritus: u32
+    pub flesh: u32
+    pub stolen: u32
+    /// What its muscles did, area times how hard.
+    pub effort: f32
+}
+
+/// What a tick does to a creature's own matter and energy, and what of it goes back to the water.
+@Copy
+pub struct Day {
+    pub matter: u32
+    pub energy: u32
+    /// Burned, and back in the water as nutrients.
+    pub burned: u32
+    pub starved: bool
+}
+
+/// A tick's eating and living, given what it got.
+pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
+    let size = grown(c, traits)
+    let room = (full(traits) as u32).max(c.matter) - c.matter
+    // Half of what's eaten is built in while there's room, the rest burned.
+    let eaten = got.detritus + got.flesh
+    let built = (eaten / 2).min(room - got.nutrient.min(room))
+    let burned = eaten - built
+    let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
+    let spent = (traits.upkeep * size + got.effort * EFFORT).ceil() as u32 + got.nutrient
+    let held = c.energy + gained
+    let most = (traits.area * size * STORE) as u32
+    Day {
+        matter: c.matter + got.nutrient + built
+        energy: (held - spent.min(held)).min(most)
+        burned
+        starved: held <= spent
+    }
+}
+
+/// Whether it's ready to split in two.
+pub fn ready(c: Creature, traits: Traits) -> bool {
+    c.matter as f32 >= full(traits) * 0.98 && c.energy as f32 >= traits.area * STORE * 0.1
+}
+
+/// Whether one is the other's child: the only kin a creature knows, and doesn't bite.
+fn related(a: Creature, i: usize, b: Creature, j: usize) -> bool {
+    a.parent as usize == j && a.parent_born == b.born || b.parent as usize == i && b.parent_born == a.born
+}
+
+/// The way from `a` to `b`, the short way round the sea.
+pub fn way_to(a: Vec2, b: Vec2) -> Vec2 = wrapped(b - a + vec2(SIZE * 0.5)) - vec2(SIZE * 0.5)
+
+/// Who is where: squares as wide as a body's reach, `first` holding one creature in each and `after` for each creature
+/// the next, both plus 1, 0 ending it. Lists are in no order, so what's found must not go by it.
+@Copy
+pub struct Whereabouts {
+    pub first: gpu::Atomic<u32>
+    pub after: gpu::Atomic<u32>
+}
+
+pub @const SQUARES: usize = 128
+
+/// The square `dx`, `dy` from the one `pos` is in, round the edges.
+pub fn square(pos: Vec2, dx: i32, dy: i32) -> usize {
+    let side = SQUARES as i32
+    let x = ((pos.x / 8.0) as i32 + dx + side) % side
+    let y = ((pos.y / 8.0) as i32 + dy + side) % side
+    (y * side + x) as usize
+}
+
+pub struct Life {
+    pub water: Water
+    pub creatures: gpu::Buffer<Creature>
+    next: gpu::Buffer<Creature>
+    pub genomes: gpu::Buffer<Genome>
+    pub traits: gpu::Buffer<Traits>
+    /// Each creature's 16 parts, one after another.
+    pub parts: gpu::Buffer<Part>
+    pub where_: Whereabouts
+    pub acts: gpu::Buffer<Act>
+    next_acts: gpu::Buffer<Act>
+    /// The parent, and 1, that has claimed each empty slot; 0 for none.
+    claims: gpu::Atomic<u32>
+    leaf_asked: gpu::Atomic<u32>
+    nutrient_asked: gpu::Atomic<u32>
+    detritus_asked: gpu::Atomic<u32>
+    /// What's asked of each creature by those that bite it, and what they get.
+    bite_asked: gpu::Atomic<u32>
+    bitten: gpu::Atomic<u32>
+    counts: gpu::Atomic<u32>
+    pub tick: u32
+    pub seed: u32
+    /// How the world is set up, for experiments.
+    pub rules: Rules
+}
+
+/// What an experiment may turn off.
+@Copy
+pub struct Rules {
+    /// Whether children can differ from their parents.
+    pub mutation: bool = true
+    /// Whether the sun shines.
+    pub sun: bool = true
+}
+
+/// Leaf areas are added up in this part of a unit, as whole numbers.
+@const LEAF_PARTS: f32 = 256.0
+
+/// The slot, empty or not, that creature `i` would put a child in this tick.
+@contract result < SLOTS
+fn cradle(i: usize, tick: u32, seed: u32) -> usize {
+    let mut random = Random::new(i as u32, tick, seed)
+    random.next_u32() as usize % SLOTS
+}
+
+/// Whether creature `i` splits this tick: it's ready, and has the slot it claimed. It neither bites nor is bitten then.
+fn splits(i: usize, c: Creature, body: Traits, claimed: &gpu::Buffer<u32>, tick: u32, seed: u32) -> bool {
+    ready(c, body) && claimed.clamped(cradle(i, tick, seed)) == i as u32 + 1
+}
+
+/// What senses and bites read of the world.
+@Copy
+struct Around {
+    pub creatures: gpu::Buffer<Creature>
+    pub traits: gpu::Buffer<Traits>
+    pub parts: gpu::Buffer<Part>
+    pub first: gpu::Buffer<u32>
+    pub after: gpu::Buffer<u32>
+    pub claimed: gpu::Buffer<u32>
+    pub nutrient: gpu::Buffer<u32>
+    pub detritus: gpu::Buffer<u32>
+}
+
+/// What a mouth has hold of: the creature, and 1, or 0 for none, and how big that mouth is, full grown.
+@Copy
+struct Hold {
+    target: u32
+    mouth: f32
+}
+
+/// The creature nearest to any of `i`'s mouths of those they touch. Only the mouth that touches it bites: another one, on
+/// the far side of the body, is no help.
+fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u32) -> Hold {
+    let mut best: u32 = 0
+    let mut biting: f32 = 0.0
+    let mut nearest: f32 = 1000.0
+    let scale = scale_of(me, body)
+    for k in 0..SEGMENTS {
+        let mouth = a.parts.clamped(i * SEGMENTS + k)
+        break if mouth.kind == EMPTY
+        continue if mouth.kind != MOUTH
+        let lips = wrapped(me.pos + turned(mouth.to * scale, me.heading))
+        let gape = mouth.radius * scale + 0.15
+        for dy in 0..3 {
+            for dx in 0..3 {
+                let mut next = a.first.clamped(square(lips, dx - 1, dy - 1))
+                while next != 0 {
+                    let j = (next - 1) as usize
+                    next = a.after.clamped(j)
+                    continue if j == i
+                    let other = a.creatures.clamped(j)
+                    let way = way_to(other.pos, lips)
+                    continue if way.length > REACH + gape || related(me, i, other, j)
+                    let its = a.traits.clamped(j)
+                    let its_scale = scale_of(other, its)
+                    continue if way.length > its.reach * its_scale + gape
+                    continue if splits(j, other, its, &a.claimed, tick, seed)
+                    let inside = turned(way, -other.heading)
+                    for m in 0..SEGMENTS {
+                        let part = a.parts.clamped(j * SEGMENTS + m)
+                        break if part.kind == EMPTY
+                        let apart = from_line(inside, part.from * its_scale, part.to * its_scale)
+                            - part.radius * its_scale
+                        if apart < gape && (apart < nearest || apart == nearest && j as u32 + 1 < best) {
+                            nearest = apart
+                            best = j as u32 + 1
+                            biting = (mouth.to - mouth.from).length * mouth.radius * 2.0
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Hold { target: best, mouth: biting }
+}
+
+/// Whether any of `i`'s eyes faces `way`, given as the body lies.
+fn faces(a: &Around, i: usize, way: Vec2) -> bool {
+    for k in 0..SEGMENTS {
+        let part = a.parts.clamped(i * SEGMENTS + k)
+        break if part.kind == EMPTY
+        if part.kind == EYE {
+            let looks = (part.to - part.from).normalized
+            if looks.dot(way) > EYE_EDGE { return true }
+        }
+    }
+    false
+}
+
+/// What `i` senses. The first are what any cell can tell; the last four need an eye with something in sight.
+fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32) -> Senses {
+    let mut values = [0.0; 12]
+    let side = turned(vec2(0.0, 3.0), me.heading)
+    let front = toward(me.heading) * 3.0
+    let left = wrapped(me.pos + side)
+    let right = wrapped(me.pos - side)
+    let soup_left = (a.detritus.clamped(cell_of(left)) as f32 / 4000.0).min(1.0)
+    let soup_right = (a.detritus.clamped(cell_of(right)) as f32 / 4000.0).min(1.0)
+    values[0] = 1.0
+    values[1] = c_full(me, body)
+    values[2] = light_at(me.pos, tick)
+    values[3] = (soup_left + soup_right) * 0.5
+    // Which side has more: what lets the simplest thing steer.
+    values[4] = ((soup_left - soup_right) * 8.0).clamp(-1.0, 1.0)
+    values[5] = ((light_at(wrapped(me.pos + front), tick) - light_at(wrapped(me.pos - front), tick)) * 20.0).clamp(
+        -1.0
+        1.0
+    )
+    values[6] = ((light_at(left, tick) - light_at(right, tick)) * 20.0).clamp(-1.0, 1.0)
+    values[7] = (me.hurt * 20.0).min(1.0)
+    if body.eye <= 0.0 { return Senses { values } }
+
+    let range = (SIGHT * (body.eye * grown(me, body)).sqrt()).min(FARTHEST)
+    let mut nearest = range
+    let mut seen: u32 = 0
+    let mut seen_way = vec2(0.0, 0.0)
+    for dy in 0..5 {
+        for dx in 0..5 {
+            let mut next = a.first.clamped(square(me.pos, dx - 2, dy - 2))
+            while next != 0 {
+                let j = (next - 1) as usize
+                next = a.after.clamped(j)
+                continue if j == i
+                let other = a.creatures.clamped(j)
+                let way = way_to(me.pos, other.pos)
+                let far = way.length
+                if far < nearest || far == nearest && j as u32 + 1 < seen {
+                    let ahead = turned(way / far.max(0.001), -me.heading)
+                    if !related(me, i, other, j) && faces(a, i, ahead) {
+                        nearest = far
+                        seen = j as u32 + 1
+                        seen_way = ahead
+                    }
+                }
+            }
+        }
+    }
+    if seen != 0 {
+        let j = (seen - 1) as usize
+        let its = a.traits.clamped(j)
+        let its_size = a.creatures.clamped(j).matter as f32
+        values[8] = 1.0 - nearest / range
+        values[9] = seen_way.y
+        values[10] = its.leaf / its.area.max(0.01) * 2.0 - 1.0
+        values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0)
+    }
+    Senses { values }
+}
+
+/// How full of energy it is, 0 to 1.
+fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * grown(c, body) * STORE).max(1.0)).min(1.0)
+
+impl Life {
+    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, rules: Rules = Rules {}) -> Life {
+        let mut life = Life {
+            water: Water::new(gpu)
+            creatures: gpu.buffer(SLOTS)
+            next: gpu.buffer(SLOTS)
+            genomes: gpu.buffer(SLOTS)
+            traits: gpu.buffer(SLOTS)
+            parts: gpu.buffer(SLOTS * SEGMENTS)
+            where_: Whereabouts { first: gpu.atomics(SQUARES * SQUARES), after: gpu.atomics(SLOTS) }
+            acts: gpu.buffer(SLOTS)
+            next_acts: gpu.buffer(SLOTS)
+            claims: gpu.atomics(SLOTS)
+            leaf_asked: gpu.atomics(CELLS)
+            nutrient_asked: gpu.atomics(CELLS)
+            detritus_asked: gpu.atomics(CELLS)
+            bite_asked: gpu.atomics(SLOTS)
+            bitten: gpu.atomics(SLOTS)
+            counts: gpu.atomics(COUNTS)
+            tick: 1
+            seed
+            rules
+        }
+        let luca = gpu.upload(&[Genome::luca()])
+        gpu.fill(&mut life.genomes, (_i) => luca.clamped(0))
+        gpu.fill(&mut life.traits, (_i) => {
+            let genome = luca.clamped(0)
+            genome.grown().traits(genome.brain())
+        })
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = luca.clamped(0).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        // The first creatures are made of the soup where they are.
+        let soup = life.water.detritus_change
+        gpu.fill(&mut life.creatures, (i) => {
+            let mut c = NOBODY
+            if i < FOUNDERS {
+                let mut random = Random::new(i as u32, seed)
+                // Each in a cell of its own, which has soup enough for one.
+                let apart = (CELLS / FOUNDERS) as u32
+                let home = i as u32 * apart + random.below(apart)
+                c.ancestor = i as u32
+                c.pos = vec2((home % 256) as f32 + 0.5, (home / 256) as f32 + 0.5) * CELL
+                c.heading = random.next() * 2.0 * f32::PI
+                c.matter = 4096
+                c.energy = 4096
+                let cell = cell_of(c.pos)
+                if cell < soup.len { soup.sub(cell, 4096) }
+            }
+            c
+        })
+        life.water.step(gpu)
+        life.find(gpu)
+        life
+    }
+
+    /// Puts everyone in the square they're in.
+    mod fn find(&mut self, gpu: &mut wgpu::Gpu) {
+        let (first, after, creatures) = (.where_.first, .where_.after, .creatures)
+        gpu.clear(&mut .where_.first)
+        gpu.each(SLOTS, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter > 0 {
+                let at = square(c.pos, 0, 0)
+                if at < first.len && i < after.len { after.set(i, first.exchange(at, i as u32 + 1)) }
+            }
+        })
+    }
+
+    /// One tick, of everything.
+    pub fn step(&mut self, gpu: &mut wgpu::Gpu) {
+        let (tick, seed, mutation, sun) = (.tick, .seed, .rules.mutation, .rules.sun)
+        let (now, traits) = (.creatures, .traits)
+        let (claims, leaf_asked) = (.claims, .leaf_asked)
+        let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
+        let (bite_asked, bitten) = (.bite_asked, .bitten)
+        let (nutrient_change, detritus_change) = (.water.nutrient_change, .water.detritus_change)
+        gpu.clear(&mut .claims)
+        gpu.clear(&mut .leaf_asked)
+        gpu.clear(&mut .nutrient_asked)
+        gpu.clear(&mut .detritus_asked)
+        gpu.clear(&mut .bite_asked)
+        gpu.clear(&mut .bitten)
+
+        // Everyone asks: for light, for food, and, if they're ready, for a place for a child.
+        gpu.each(SLOTS, (i) => {
+            let c = now.clamped(i)
+            if c.matter > 0 {
+                let body = traits.clamped(i)
+                let want = wants(c, body)
+                let cell = cell_of(c.pos)
+                if cell < leaf_asked.len && cell < nutrient_asked.len && cell < detritus_asked.len {
+                    leaf_asked.add(cell, (want.leaf * LEAF_PARTS) as u32)
+                    nutrient_asked.add(cell, want.nutrient)
+                    detritus_asked.add(cell, want.detritus)
+                }
+                if ready(c, body) {
+                    let slot = cradle(i, tick, seed)
+                    if now.clamped(slot).matter == 0 && slot < claims.len { claims.max(slot, i as u32 + 1) }
+                }
+            }
+        })
+
+        // Everyone looks round, thinks, and bites what their mouths touch.
+        let around = Around {
+            creatures: .creatures
+            traits: .traits
+            parts: .parts
+            first: .where_.first.plain()
+            after: .where_.after.plain()
+            claimed: .claims.plain()
+            nutrient: .water.nutrient.plain()
+            detritus: .water.detritus.plain()
+        }
+        let (genomes, before) = (.genomes, .acts)
+        gpu.fill(&mut .next_acts, (i) => {
+            let c = around.creatures.clamped(i)
+            if c.matter == 0 { return STILL }
+            let body = around.traits.clamped(i)
+            // Nothing with no muscle or mouth has anything to decide.
+            if body.muscle <= 0.0 && body.mouth <= 0.0 { return STILL }
+            if splits(i, c, body, &around.claimed, tick, seed) { return STILL }
+            let mut memory = before.clamped(i).memory
+            // The slot's last creature's memory isn't its own.
+            if c.born + 1 >= tick { memory = [0.0; 4] }
+            let wires = genomes.clamped(i).wires
+            let thought = think(&wires, sensed(&around, i, c, body, tick), memory)
+            let mut act = Act { target: 0, bite: 0, left: thought.left, right: thought.right, memory: thought.memory }
+            if body.mouth > 0.0 && thought.bite > 0.0 {
+                let hold = touched(&around, i, c, body, tick, seed)
+                act.target = hold.target
+                if act.target != 0 {
+                    let j = (act.target - 1) as usize
+                    let its = around.traits.clamped(j)
+                    let through = 1.0 - ARMOUR_KEEPS * (its.armour / its.area.max(0.01) * 2.0).min(1.0)
+                    act.bite = (hold.mouth * grown(c, body) * BITE_RATE * through) as u32
+                    if j < bite_asked.len { bite_asked.add(j, act.bite) }
+                }
+            }
+            act
+        })
+        mem::swap(&mut .acts, &mut .next_acts)
+
+        // What each biter gets, added up for the bitten.
+        let acts = .acts
+        let asked_of = .bite_asked.plain()
+        gpu.each(SLOTS, (i) => {
+            let act = acts.clamped(i)
+            if act.target != 0 {
+                let j = (act.target - 1) as usize
+                let got = (act.bite as f32 * share_of(now.clamped(j).matter, asked_of.clamped(j))) as u32
+                if j < bitten.len { bitten.add(j, got) }
+            }
+        })
+
+        // Everyone gets their share, lives a tick, and dies, splits or is born.
+        let leaf_total = .leaf_asked.plain()
+        let nutrient_total = .nutrient_asked.plain()
+        let detritus_total = .detritus_asked.plain()
+        let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
+        let claimed = .claims.plain()
+        let taken_from = .bitten.plain()
+        let genomes = .genomes.scattered()
+        let traits = .traits.scattered()
+        let parts = .parts.scattered()
+        let era = tick % ERA == 0
+        gpu.fill(&mut .next, (i) => {
+            let c = now.clamped(i)
+            if c.matter == 0 {
+                let by = claimed.clamped(i)
+                if by == 0 { return NOBODY }
+                let parent_slot = (by - 1) as usize
+                let parent = now.clamped(parent_slot)
+                let mut random = Random::new(i as u32, tick, seed ^ 7919)
+                let mut genome = genomes.clamped(parent_slot)
+                if mutation { genome = genome.mutated(&mut random) }
+                let shape = genome.grown()
+                if i < genomes.len && i < traits.len {
+                    genomes.set(i, genome)
+                    traits.set(i, shape.traits(genome.brain()))
+                }
+                for k in 0..SEGMENTS {
+                    let at = i * SEGMENTS + k
+                    if at < parts.len { parts.set(at, shape.parts[k]) }
+                }
+                let away = vec2(random.next() - 0.5, random.next() - 0.5) * 6.0
+                let mut child = NOBODY
+                child.pos = wrapped(parent.pos + away)
+                child.heading = random.next() * 2.0 * f32::PI
+                child.matter = parent.matter / 2
+                child.energy = parent.energy / 2
+                child.born = tick
+                child.parent = by - 1
+                child.parent_born = parent.born
+                child.ancestor = if era { by - 1 } else { parent.ancestor }
+                child.generation = parent.generation + 1
+                child.diet = parent.diet
+                return child
+            }
+
+            let body = traits.clamped(i)
+            // A parent whose claim held gives half of itself away, and that's its tick.
+            if splits(i, c, body, &claimed, tick, seed) {
+                let mut parent = c
+                parent.matter = c.matter - c.matter / 2
+                parent.energy = c.energy - c.energy / 2
+                parent.moved = vec2(0.0, 0.0)
+                parent.spun = 0.0
+                parent.hurt = 0.0
+                if era { parent.ancestor = i as u32 }
+                return parent
+            }
+
+            // What was bitten off is gone first, with the energy stored in it.
+            let act = acts.clamped(i)
+            let taken = taken_from.clamped(i).min(c.matter)
+            let mut left = c
+            left.hurt = taken as f32 / c.matter as f32
+            left.matter = c.matter - taken
+            left.energy = c.energy - ((c.energy as f32 * left.hurt).ceil() as u32).min(c.energy)
+
+            let mut got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 }
+            let cell = cell_of(c.pos)
+            let want = wants(c, body)
+            let cover = leaf_total.clamped(cell) as f32 / LEAF_PARTS
+            if sun { got.light = light_at(c.pos, tick) * want.leaf * (CELL_AREA / cover.max(CELL_AREA)) }
+            // Only what it can still pay for, bitten or not.
+            got.nutrient = (
+                (want.nutrient as f32 * share_of(nutrient.clamped(cell), nutrient_total.clamped(cell))) as u32
+            )
+                .min(left.energy / 2)
+            got.detritus = (
+                want.detritus as f32 * share_of(detritus.clamped(cell), detritus_total.clamped(cell))
+            ) as u32
+            if act.target != 0 {
+                let j = (act.target - 1) as usize
+                let prey = now.clamped(j)
+                got.flesh = (act.bite as f32 * share_of(prey.matter, asked_of.clamped(j))) as u32
+                got.stolen = (prey.energy as f32 * (got.flesh as f32 / prey.matter.max(1) as f32) * STOLEN) as u32
+            }
+            let size = grown(c, body)
+            got.effort = body.muscle * size * (act.left + act.right) * 0.5
+            let day = lived(left, body, got)
+
+            let mut random = Random::new(i as u32, tick, seed ^ 104729)
+            let eaten = taken > 0 && left.matter as f32 < body.weight * DENSITY * MORTAL
+            let dies = day.starved || eaten || random.chance(HAZARD)
+            if cell < nutrient_change.len && cell < detritus_change.len {
+                nutrient_change.add(cell, day.burned as i32 - got.nutrient as i32)
+                let corpse = if dies { day.matter as i32 } else { 0 }
+                detritus_change.add(cell, corpse - got.detritus as i32)
+            }
+            if dies { return NOBODY }
+            let mut after = left
+            after.matter = day.matter
+            after.energy = day.energy
+            if era { after.ancestor = i as u32 }
+            let meals = vec3(got.light * LIGHT_YIELD, got.detritus as f32, got.flesh as f32 + got.stolen as f32)
+            after.diet = c.diet * 0.995 + meals * 0.005
+
+            // Pushed by its muscles against the water, which stops it as soon as they do.
+            let push = body.push_left * act.left + body.push_right * act.right
+            let turn = body.turn_left * act.left + body.turn_right * act.right
+            let swim = vec2(push.x / body.drag.x, push.y / body.drag.y) * size.sqrt()
+            let fast = swim.length
+            let swim = if fast > FASTEST { swim * (FASTEST / fast) } else { swim }
+            let jitter = vec2(random.next() - 0.5, random.next() - 0.5) * 0.3
+            after.spun = (turn / body.spin_drag).clamp(-FASTEST_TURN, FASTEST_TURN) + (random.next() - 0.5) * 0.1
+            after.heading = c.heading + after.spun
+            after.heading = after.heading - (after.heading / (2.0 * f32::PI)).floor() * 2.0 * f32::PI
+            after.moved = turned(swim, c.heading) + flow_at(c.pos, tick) + jitter
+            after.pos = wrapped(c.pos + after.moved)
+            after
+        })
+        mem::swap(&mut .creatures, &mut .next)
+        .water.step(gpu)
+        .tick += 1
+        .find(gpu)
+    }
+
+    /// Counts everything, waiting for the GPU.
+    pub fn census(&mut self, gpu: &mut wgpu::Gpu) -> Census {
+        let (counts, creatures, traits, parts) = (.counts, .creatures, .traits, .parts)
+        let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
+        gpu.clear(&mut .counts)
+        gpu.each(SLOTS, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter > 0 && counts.len >= 32 {
+                let body = traits.clamped(i)
+                counts.add(0, 1)
+                counts.add(1, c.matter)
+                counts.add(2, c.energy)
+                counts.max(3, c.generation)
+                counts.add(4, (body.area * 64.0) as u32)
+                if body.mouth > 0.0 { counts.add(5, 1) }
+                if body.muscle > 0.0 { counts.add(6, 1) }
+                if body.eye > 0.0 { counts.add(7, 1) }
+                if body.armour > 0.0 { counts.add(8, 1) }
+                let most = c.diet.x.max(c.diet.y).max(c.diet.z)
+                if c.diet.z == most && most > 0.0 { counts.add(11, 1) } else if c.diet.x == most && most > 0.0 {
+                    counts.add(9, 1)
+                } else { counts.add(10, 1) }
+                let mut grown: u32 = 0
+                for k in 0..SEGMENTS {
+                    if parts.clamped(i * SEGMENTS + k).kind != EMPTY { grown = grown + 1 }
+                }
+                counts.add(14, grown)
+            }
+        })
+        gpu.each(CELLS, (i) => {
+            if counts.len >= 32 {
+                counts.add(12, nutrient.clamped(i))
+                counts.add(13, detritus.clamped(i))
+            }
+        })
+        let mut n = [0 as u32; 32]
+        gpu.read(&.counts.plain(), &mut n)
+        Census {
+            alive: n[0]
+            matter: n[1]
+            energy: n[2]
+            generation: n[3]
+            size: n[4] as f32 / 64.0 / n[0].max(1) as f32
+            mouths: n[5]
+            muscles: n[6]
+            eyes: n[7]
+            armoured: n[8]
+            by_light: n[9]
+            by_dead: n[10]
+            by_living: n[11]
+            nutrient: n[12]
+            detritus: n[13]
+            parts: n[14] as f32 / n[0].max(1) as f32
+        }
+    }
+}
+
+@const COUNTS: usize = 32
+
+/// How much there is of everything. All the matter there is fits a `u32`, so every part of it does.
+@Copy
+pub struct Census {
+    pub alive: u32
+    /// How many have each kind of part.
+    pub mouths: u32
+    pub muscles: u32
+    pub eyes: u32
+    pub armoured: u32
+    /// How many live mostly on light, on the dead, and on the living.
+    pub by_light: u32
+    pub by_dead: u32
+    pub by_living: u32
+    pub generation: u32
+    pub size: f32
+    pub parts: f32
+    pub nutrient: u32
+    pub detritus: u32
+    /// In living bodies.
+    pub matter: u32
+    pub energy: u32
+}
+
+impl Census {
+    /// All the matter there is, wherever it is.
+    pub fn all_matter(&self) -> u64 = .nutrient as u64 + .detritus as u64 + .matter as u64
+
+    /// All the energy held: what's stored, and what dead and living matter would give.
+    pub fn all_energy(&self) -> u64 = .detritus as u64 + .matter as u64 + .energy as u64
+
+    pub fn line(&self, tick: u32) -> string {
+        let size = (.size * 100.0).round() / 100.0
+        let parts = (.parts * 10.0).round() / 10.0
+        "tick {tick}: {.alive} alive, living on light {.by_light}, dead {.by_dead}, living {.by_living}; with mouths {.mouths}, muscles {.muscles}, eyes {.eyes}, armour {.armoured}; size {size}, parts {parts}, generation {.generation}"
+    }
+}

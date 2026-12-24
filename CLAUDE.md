@@ -1,0 +1,29 @@
+# evolve
+
+Life evolving from one ancestor in a 2D sea, simulated in compute kernels. Written in som (`~/som`); a 3D view with
+tria (`~/tria`) comes later. Load `~/som/.claude/skills/som/SKILL.md` before writing `.som` files.
+
+## Running
+`nix develop` (or direnv, `direnv allow` once) gives the native libraries. `just` lists the commands, which run the som
+CLI from `~/som` (`SOM_HOME`), built first if it changed.
+- `just run` opens the window. `EVOLVE_TICKS=20000 just run` runs without one, `EVOLVE_SHOT=sea.png` then saves pictures
+  at the end, and `EVOLVE_SEED=2` is another world. `EVOLVE_FONT="JetBrainsMono Nerd Font"` sets the panels' font.
+- `EVOLVE_SAVE=old.world` keeps the world it ends with, S in the window saves too, and `EVOLVE_LOAD=old.world just run` goes on
+  from one: try a change of the rules on a grown world. A file from before `Creature`, `Genome` or `Act` changed is refused.
+- Export, under a followed creature's name, writes its picture and JSON to the folder the program runs in.
+- `just test` runs the tests, those of the packages it uses too; `just test . --filter matter` only some.
+
+## Rules that must hold
+- **Matter is never made or lost, and only light brings in energy.** Evolution finds any leak and lives off it.
+- **The same seed gives the same world.** Move matter and energy in whole units, and never let a result depend on the
+  order in which threads or linked lists are gone through.
+- **No code says plant, animal or fungus.** Parts have abilities and costs; the names are the viewer's.
+
+## Where things are
+`genome.som` what's inherited and how it mutates; `body.som` a genome grown into parts, and what they can do; `mind.som`
+senses and brain; `world.som` water, light and currents; `life.som` creatures and the tick (everyone asks, then everyone
+gets a share); `view.som` the sea and the window (1 to 4 speeds, click to follow);
+`creature.som` how a creature is drawn (looks only: a muscle's wave isn't simulated, just how hard it pushes);
+`taxonomy.som` who descends from whom, and species up to kingdoms from that (it only watches, every `ERA`); `names.som` their
+names, plain English, not Latin; `tree.som` the family tree's picture, thin lines for the extinct; `saved.som` worlds in files; `export.som` one creature as a picture and JSON;
+`pane.som` the panels, with `cui`: the world, the legend, who's followed; `tests.som`.

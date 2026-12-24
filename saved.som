@@ -1,0 +1,176 @@
+//! A world kept in a file: its creatures, its water and its family tree, to go on from another time or to try a change of
+//! the rules on. Bodies are grown anew from the genomes when it's opened, so a change to those rules shows too.
+use som::c
+use som::gpu
+use som::mem
+use wgpu
+
+/// Says what the file is, and which way of writing it.
+@const MARK: u32 = 1702259300
+
+/// A file being written, or read: the items of a slice, just as they are in memory.
+pub struct Writing {
+    file: *
+    well: bool
+}
+
+impl Writing {
+    pub fn put<T>(&mut self, items: &[T]) {
+        if items.len > 0 && c::fwrite(items as *, size_of<T>(), items.len, .file) as usize < items.len { .well = false }
+    }
+
+    pub fn put_text(&mut self, text: &string) {
+        .put(&[text.len as u32])
+        if text.len > 0 && c::fwrite(text.c_str as *, 1, text.len, .file) as usize < text.len { .well = false }
+    }
+}
+
+pub struct Opening {
+    file: *
+    well: bool
+}
+
+impl Opening {
+    pub fn get<T>(&mut self, items: &mut [T]) {
+        if items.len > 0 && c::fread(items as *, size_of<T>(), items.len, .file) as usize < items.len { .well = false }
+    }
+
+    /// `count` items, `one` where the file ends too early.
+    pub fn some<T: Copy>(&mut self, count: usize, one: T) -> List<T> {
+        let mut items: List<T> = List::with_capacity(count)
+        for _ in 0..count { items.push(one) }
+        .get(items.as_slice_mut())
+        items
+    }
+
+    pub fn number(&mut self) -> u32 {
+        let mut one = [0 as u32]
+        .get(&mut one)
+        one[0]
+    }
+
+    pub fn text(&mut self) -> string {
+        let count = .number().min(1000) as usize
+        let bytes = .some(count, 0 as u8)
+        string::from_bytes(bytes.as_slice())
+    }
+}
+
+fn shape_of_file() -> [u32; 5] = [
+    MARK
+    size_of<Creature>() as u32
+    size_of<Genome>() as u32
+    size_of<Act>() as u32
+    SLOTS as u32
+]
+
+/// Writes the world to `path`.
+pub fn save_world(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, path: string) -> !{
+    let file = c::fopen(path.c_str, "wb")
+    if file == mem::null() { fail "can't write {path}" }
+    let mut out = Writing { file, well: true }
+    out.put(&shape_of_file())
+    out.put(&[life.tick, life.seed])
+
+    // Only those alive, each with its slot.
+    let mut creatures: List<Creature> = List::with_capacity(SLOTS)
+    for _ in 0..SLOTS { creatures.push(NOBODY) }
+    gpu.read(&life.creatures, creatures.as_slice_mut())
+    let mut slots: List<u32> = List::empty()
+    let mut alive: List<Creature> = List::empty()
+    for creature, slot in creatures.as_slice() {
+        if creature.matter > 0 {
+            slots.push(slot as u32)
+            alive.push(creature)
+        }
+    }
+    let count = slots.len
+    let there = gpu.upload(slots.as_slice())
+    let (from_genomes, from_acts) = (life.genomes, life.acts)
+    let mut genomes: gpu::Buffer<Genome> = gpu.buffer(count)
+    let mut acts: gpu::Buffer<Act> = gpu.buffer(count)
+    gpu.fill(&mut genomes, (i) => from_genomes.clamped(there.clamped(i) as usize))
+    gpu.fill(&mut acts, (i) => from_acts.clamped(there.clamped(i) as usize))
+    out.put(&[count as u32])
+    out.put(slots.as_slice())
+    out.put(alive.as_slice())
+    put_buffer(gpu, &mut out, &genomes, Genome::luca())
+    put_buffer(gpu, &mut out, &acts, STILL)
+    put_buffer(gpu, &mut out, &life.water.nutrient.plain(), 0 as u32)
+    put_buffer(gpu, &mut out, &life.water.detritus.plain(), 0 as u32)
+    tree.save(&mut out)
+    if c::fclose(file) != 0 || !out.well { fail "couldn't write all of {path}" }
+}
+
+fn put_buffer<T: Copy>(gpu: &mut wgpu::Gpu, out: &mut Writing, buffer: &gpu::Buffer<T>, one: T) {
+    let mut items: List<T> = List::with_capacity(buffer.len)
+    for _ in 0..(buffer.len) { items.push(one) }
+    gpu.read(buffer, items.as_slice_mut())
+    out.put(items.as_slice())
+}
+
+/// The world in `path`, to go on just where it was.
+pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) -> (Life, Taxonomy) !{
+    let file = c::fopen(path.c_str, "rb")
+    if file == mem::null() { fail "can't read {path}" }
+    let mut from = Opening { file, well: true }
+    let mut shape = [0 as u32; 5]
+    from.get(&mut shape)
+    for part, i in shape_of_file() {
+        if (shape.get(i) else 0) != part {
+            c::fclose(file)
+            fail "{path} isn't a world, or one of before creatures were changed"
+        }
+    }
+    let (tick, seed) = (from.number(), from.number())
+    let count = (from.number() as usize).min(SLOTS)
+    let slots = from.some(count, 0 as u32)
+    let alive = from.some(count, NOBODY)
+    let genomes = from.some(count, Genome::luca())
+    let acts = from.some(count, STILL)
+    let nutrient = from.some(CELLS, 0 as u32)
+    let detritus = from.some(CELLS, 0 as u32)
+
+    let mut life = Life::new(gpu, seed, rules)
+    life.tick = tick
+    let mut water = life.water.nutrient.plain()
+    gpu.write(&mut water, nutrient.as_slice())
+    let mut water = life.water.detritus.plain()
+    gpu.write(&mut water, detritus.as_slice())
+    // Which of those in the file is in each slot, and 1.
+    let mut who: List<u32> = List::with_capacity(SLOTS)
+    for _ in 0..SLOTS { who.push(0) }
+    for slot, k in slots.as_slice() {
+        let place = who.as_slice_mut().get_mut(slot as usize) else continue
+        *place = k as u32 + 1
+    }
+    let who = gpu.upload(who.as_slice())
+    let (alive, genomes, acts) = (
+        gpu.upload(alive.as_slice())
+        gpu.upload(genomes.as_slice())
+        gpu.upload(acts.as_slice())
+    )
+    gpu.fill(&mut life.creatures, (i) => {
+        let k = who.clamped(i)
+        if k == 0 { NOBODY } else { alive.clamped((k - 1) as usize) }
+    })
+    gpu.fill(&mut life.genomes, (i) => genomes.clamped((who.clamped(i).max(1) - 1) as usize))
+    gpu.fill(&mut life.acts, (i) => {
+        let k = who.clamped(i)
+        if k == 0 { STILL } else { acts.clamped((k - 1) as usize) }
+    })
+    let grown_from = life.genomes
+    gpu.fill(&mut life.traits, (i) => {
+        let genome = grown_from.clamped(i)
+        genome.grown().traits(genome.brain())
+    })
+    gpu.fill(&mut life.parts, (i) => {
+        let shape = grown_from.clamped(i / SEGMENTS).grown()
+        shape.parts[i % SEGMENTS]
+    })
+    life.find(gpu)
+    let tree = Taxonomy::open(gpu, &mut from, seed)
+    c::fclose(file)
+    if !from.well { fail "{path} ends too early" }
+    (life, tree)
+}

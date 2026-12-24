@@ -1,0 +1,209 @@
+//! How a creature looks: its parts melted into one soft body, lit from the top left, each kind of part with a look of
+//! its own. What's drawn is what's there: the same parts, where they are, moving as hard as they push.
+use som::gpu
+
+pub fn colour_of(kind: u32) -> Vec3 = match kind {
+    1 => vec3(0.24, 0.66, 0.26)
+    2 => vec3(0.85, 0.52, 0.24)
+    3 => vec3(0.80, 0.16, 0.20)
+    4 => vec3(0.50, 0.55, 0.64)
+    5 => vec3(0.93, 0.52, 0.62)
+    _ => vec3(0.90, 0.92, 0.98)
+}
+
+/// A number from 0 to 1 for each whole place, and blended between them.
+fn grain(p: Vec2, salt: u32) -> f32 {
+    let low = vec2(p.x.floor(), p.y.floor())
+    let part = p - low
+    let ease = part * part * (vec2(3.0) - part * 2.0)
+    let at = (dx: f32, dy: f32) => {
+        let mut random = Random::new((low.x + dx + 4096.0) as u32, (low.y + dy + 4096.0) as u32, salt)
+        random.next()
+    }
+    at(0.0, 0.0).mix(at(1.0, 0.0), ease.x).mix(at(0.0, 1.0).mix(at(1.0, 1.0), ease.x), ease.y)
+}
+
+/// How wide a part is at `s` along it, 0 to 1, for its full width.
+fn profile(kind: u32, s: f32) -> f32 = match kind {
+    1 => 0.30 + 0.85 * ((0.10 + 0.84 * s) * f32::PI).sin()
+    3 => 0.80 + 0.30 * s
+    5 => 1.0 - 0.72 * s
+    6 => 0.42
+    _ => 1.0
+}
+
+/// `ground` with creature `i` over it, at a place `way` from its middle, a pixel being `pixel` wide.
+pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2, pixel: f32, ground: Vec3) -> Vec3 {
+    let scale = scale_of(c, body)
+    let facing = c.heading - c.spun * seen.behind
+    let inside = turned(way, -facing)
+    let act = seen.acts.clamped(i)
+    let time = seen.tick as f32 - seen.behind + (i % 97) as f32
+    let mut depth: f32 = -1000.0
+    let mut thick: f32 = 0.01
+    let mut weights: f32 = 0.0
+    let mut paint = vec3(0.0)
+    let mut slope = vec2(0.0, 0.0)
+    let mut shine: f32 = 0.0
+    // Teeth and eyes lie over the rest.
+    let mut over = vec3(0.0)
+    let mut covered: f32 = 0.0
+    for k in 0..SEGMENTS {
+        let part = seen.parts.clamped(i * SEGMENTS + k)
+        break if part.kind == EMPTY
+        let from = part.from * scale
+        let along = part.to * scale - from
+        let length = along.length.max(0.001)
+        let radius = part.radius * scale
+        let ahead = along / length
+        let side = vec2(-ahead.y, ahead.x)
+        let q = inside - from
+        let x = q.dot(ahead)
+        let mut y = q.dot(side)
+        if part.kind == MUSCLE {
+            // A wave running down it, as big as it's working hard.
+            let effort = (act.left + act.right) * 0.5
+            let far = (x / length).clamp(0.0, 1.2)
+            y -= (far * 4.0 - time * 0.45).sin() * far * length * (0.05 + 0.25 * effort)
+        }
+        let s = (x / length).clamp(0.0, 1.0)
+        let off = vec2(x - s * length, y)
+        let mut wide = radius * profile(part.kind, s)
+        let clear = 1.0 - pixel.smoothstep(radius * 0.08, radius * 0.35)
+        // An absorber's edge is a fringe of hairs.
+        if part.kind == ABSORBER {
+            let round = off.y.atan2(off.x + 0.001) + s * length / radius.max(0.01) * 2.0
+            wide = wide * (1.0 + 0.07 * clear * (round * 14.0 + time * 0.2).sin())
+        }
+        let apart = off.length
+        let mut inner = wide - apart
+        let at_end = vec2(x - length, y)
+        if part.kind == EYE { inner = inner.max(radius * 1.15 - at_end.length) }
+
+        let mut skin = colour_of(part.kind)
+        let speck = grain(vec2(x, y) * (5.0 / radius.max(0.05)) + vec2(k as f32 * 17.0, 0.0), 5)
+        skin = skin * (1.0 + (speck - 0.5) * 0.35 * clear)
+        if part.kind == LEAF {
+            // A rib down the middle, veins slanting off it, paler toward the edge.
+            let rib = 1.0 - (y.abs() / radius).smoothstep(0.04, 0.12)
+            let vein = ((x - y.abs() * 0.9) / radius * 9.0).sin().smoothstep(0.75, 1.0) * 0.6
+            skin = skin.mix(vec3(0.62, 0.90, 0.42), rib.max(vein) * 0.6 * clear)
+        }
+        if part.kind == ARMOUR {
+            // Scales in staggered rows, each lapping the one behind: lit on its front edge, in shadow under the next.
+            let row = (x / radius * 2.4).floor()
+            let across = y / radius * 2.4 + (if row.abs() % 2.0 > 0.5 { 0.5 } else { 0.0 })
+            let u = across - across.floor() - 0.5
+            let v = x / radius * 2.4 - row
+            let lap = v - (0.25 - u * u).max(0.0).sqrt() * 0.9 + 0.25
+            let ridge = 1.0 - lap.abs().smoothstep(0.0, 0.16)
+            skin = skin.mix(vec3(0.36, 0.40, 0.50), lap.smoothstep(-0.4, 0.5) * 0.8 * clear)
+            skin = skin.mix(vec3(0.84, 0.88, 0.95), ridge * 0.55 * clear)
+            skin = skin * (1.0 - 0.3 * clear * (speck - 0.5).abs())
+        }
+        if part.kind == MUSCLE {
+            // Red fibres running its length, a pale tendon where it joins, and a thin fin where it ends.
+            let strand = grain(vec2(x / radius * 1.6, y / wide.max(0.01) * 7.0), 9)
+            let fibre = (y / wide.max(0.01) * 13.0 + strand * 3.0).sin() * 0.5 + 0.5
+            let flesh = vec3(0.62, 0.13, 0.17).mix(vec3(0.98, 0.56, 0.58), fibre)
+            skin = skin.mix(flesh, 0.85 * clear)
+            skin = skin.mix(vec3(0.97, 0.90, 0.84), (1.0 - s.smoothstep(0.0, 0.22)) * 0.7)
+            skin = skin.mix(vec3(0.98, 0.74, 0.70), s.smoothstep(0.7, 1.0) * 0.7)
+        }
+        if part.kind == MOUTH {
+            // Darker, wrinkled skin drawn round the lips.
+            let fold = (off.length / radius * 11.0 + speck * 4.0).sin() * 0.5 + 0.5
+            skin = skin * (1.0 - 0.22 * fold * clear * s)
+        }
+
+        // Melted together: the nearer to being in a part, the more of its look.
+        let near = (inner / (radius * 0.25 + 0.02)).clamp(-12.0, 6.0).exp()
+        weights += near
+        paint = paint + skin * near
+        slope = slope + (ahead * off.x + side * off.y) / wide.max(apart).max(0.001) * near
+        shine += (if part.kind == ARMOUR { 0.7 } else { 0.22 }) * near
+        let melt = radius.min(thick.max(radius * 0.3)) * 0.35
+        let h = (0.5 + 0.5 * (inner - depth) / melt.max(0.001)).clamp(0.0, 1.0)
+        thick = thick.mix(radius, h)
+        depth = depth.mix(inner, h) + melt * h * (1.0 - h)
+
+        if part.kind == MOUTH && inner > 0.0 {
+            // Jaws: a wedge open to the front, wider as it chews, toothed along both edges.
+            let chewing = if act.target != 0 { 0.30 + 0.30 * (time * 0.7).sin() } else { 0.0 }
+            let deep = x - length + radius * 0.35
+            let edge = deep * (0.55 + chewing) - y.abs()
+            if deep > 0.0 && edge > 0.0 {
+                let row = deep / radius * 4.5
+                let along_tooth = (row - row.floor()) * 2.0 - 1.0
+                let tooth = 1.0 - along_tooth.abs()
+                let long = radius * 0.30 * tooth
+                let tongue = (vec2((deep - radius * 0.30) * 0.6, y).length / radius).smoothstep(0.16, 0.24)
+                over = vec3(0.85, 0.36, 0.42) * (0.8 + 0.4 * speck)
+                over = over.mix(vec3(0.17, 0.01, 0.04), tongue)
+                if edge < radius * 0.07 { over = vec3(0.62, 0.16, 0.22) }
+                // Ivory, darker toward the gum and on the side away from the light.
+                if edge < long {
+                    over = vec3(0.98, 0.95, 0.86) * (0.70 + 0.30 * edge / long.max(0.001)) * (0.92 + 0.08 * along_tooth)
+                }
+                covered = 1.0
+            }
+            // Lips.
+            if deep > 0.0 && edge <= 0.0 && edge > radius * -0.13 {
+                over = vec3(0.95, 0.34, 0.36) * (1.0 + edge / radius * 3.0)
+                covered = 1.0
+            }
+        }
+        if part.kind == EYE {
+            let ball = radius * 1.15 - at_end.length
+            if ball > 0.0 {
+                let p = (at_end - vec2(radius * 0.28, 0.0)) / radius
+                let look = p.length
+                let round = p.y.atan2(p.x + 0.0001)
+                // The white, with blood vessels coming in from behind.
+                let vessel = grain(vec2(round * 5.0, look * 3.0), 21)
+                over = vec3(0.96, 0.95, 0.93).mix(vec3(0.85, 0.30, 0.28), (
+                    1.0 - (vessel - 0.5).abs().smoothstep(0.0, 0.07)
+                ) * look.smoothstep(0.75, 1.5) * 0.6 * clear)
+                over = over * (0.55 + 0.45 * (ball / radius).smoothstep(0.0, 0.45))
+                if look < 0.70 {
+                    // The iris: fine rays, gold near the pupil, dark at its rim.
+                    let ray = grain(vec2(round * 9.0 + 40.0, look * 2.0), 23)
+                    over = vec3(0.86, 0.66, 0.22).mix(vec3(0.10, 0.46, 0.62), look.smoothstep(0.32, 0.55))
+                        * (0.65 + 0.7 * ray)
+                    over = over * (1.0 - 0.75 * look.smoothstep(0.58, 0.70))
+                }
+                if look < 0.34 { over = vec3(0.01, 0.01, 0.03) }
+                let glint = 1.0 - ((p - vec2(0.16, 0.20)).length).smoothstep(0.10, 0.17)
+                let glow = 1.0 - ((p + vec2(0.18, 0.22)).length).smoothstep(0.0, 0.20)
+                over = over.mix(vec3(1.0), glint.max(glow * 0.25))
+                if ball < radius * 0.10 { over = vec3(0.45, 0.30, 0.30) }
+                covered = 1.0
+            }
+        }
+    }
+
+    // A soft shadow round it, so that it stands out from the water and from those beneath.
+    let shade = (depth / (thick * 0.6 + 0.1)).smoothstep(-1.0, 0.0) * 0.35
+    let behind = ground * (1.0 - shade)
+    // Smaller than a pixel, it's as faint as it's small.
+    let shown = depth + (pixel * 0.5 - thick).max(0.0)
+    let faint = (thick * 2.0 / pixel).min(1.0)
+    let within = shown.smoothstep(pixel * -0.5, pixel * 0.5) * faint
+    if within <= 0.0 { return behind.mix(ground, 1.0 - faint) }
+
+    let flat = turned(slope / weights.max(0.0001), facing)
+    let steep = flat.length.min(0.98)
+    let normal = vec3(flat.x, flat.y, (1.0 - steep * steep).sqrt()).normalized
+    let toward_light = vec3(-0.45, -0.55, 0.70)
+    let lit = normal.dot(toward_light).max(0.0)
+    let glint = lit.pow(24.0) * shine / weights.max(0.0001)
+    let mut colour = paint / weights.max(0.0001)
+    if covered > 0.0 { colour = over }
+    // Thin at the edge, where light comes through, inside a dark skin.
+    let rim = 1.0 - (depth / thick).smoothstep(0.0, 0.35)
+    let skin = 1.0 - (depth / thick).smoothstep(0.05, 0.16)
+    colour = colour * (0.42 + 0.72 * lit) + colour * (rim * 0.18) + vec3(1.0) * glint
+    colour = colour * (1.0 - skin * 0.5)
+    if c.hurt > 0.0 { colour = colour.mix(vec3(1.0, 0.12, 0.10), 0.35) }
+    behind.mix(colour, within)
+}

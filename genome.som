@@ -1,0 +1,156 @@
+//! What's inherited: up to 16 segments, each of a kind and grown from another, and the wiring of a brain. Nothing here
+//! says plant or animal: only parts, and how a child comes to differ from its parent.
+use som::gpu
+
+/// The most segments a genome has.
+pub @const SEGMENTS: usize = 16
+
+/// The kinds of segment: a leaf takes light and dissolved nutrients, an absorber soup, a mouth what it touches of other
+/// creatures; armour makes biting harder, a muscle pushes, an eye sees.
+pub @const EMPTY: u32 = 0
+pub @const LEAF: u32 = 1
+pub @const ABSORBER: u32 = 2
+pub @const MOUTH: u32 = 3
+pub @const ARMOUR: u32 = 4
+pub @const MUSCLE: u32 = 5
+pub @const EYE: u32 = 6
+/// How many kinds mutation picks from, `LEAF` the first.
+pub @const KINDS: u32 = 6
+
+/// What a brain is told (`Senses`), what it remembers from tick to tick, and what it decides (`Act`).
+pub @const SENSES: usize = 12
+pub @const MEMORY: usize = 4
+pub @const DECISIONS: usize = 3
+/// From each sense and memory to each memory, then from each to each decision.
+pub @const WIRES: usize = 112
+
+/// How often a child differs from its parent, for each of the changes a birth may make.
+@const CHANGES: u32 = 3
+@const CHANGE_CHANCE: f32 = 0.12
+/// How often a part that changes kind becomes one of any kind, rather than of one the body has.
+@const INVENTION: f32 = 0.04
+@const REWIRE_CHANCE: f32 = 0.35
+@const SMALLEST: f32 = 0.4
+@const LARGEST: f32 = 4.0
+@const STRONGEST: f32 = 4.0
+
+/// One part of a body. `parent` is the segment it grows from, always an earlier one.
+@Copy
+pub struct Segment {
+    pub kind: u32
+    pub parent: u32
+    /// Which way it grows from its parent, radians.
+    pub angle: f32
+    pub length: f32
+    pub width: f32
+    /// 1 if it's grown on both sides, mirrored.
+    pub mirror: u32
+}
+
+@Copy
+pub struct Genome {
+    pub segments: [Segment; 16]
+    pub wires: [f32; 112]
+}
+
+pub @const NOTHING: Segment = Segment { kind: 0, parent: 0, angle: 0.0, length: 0.0, width: 0.0, mirror: 0 }
+
+/// The wire to decision `to` from sense or, after the senses, memory `from`.
+pub fn deciding(from: usize, to: usize) -> usize = 64 + from * DECISIONS + to
+
+/// The wire to memory `to` from sense or, after the senses, memory `from`.
+pub fn remembering(from: usize, to: usize) -> usize = from * MEMORY + to
+
+impl Genome {
+    /// The common ancestor of everything: one small cell that lives on the soup. Its brain only says "go on": a muscle,
+    /// once there's one, pushes, and a mouth bites.
+    pub fn luca() -> Genome {
+        let mut segments = [NOTHING; 16]
+        segments[0] = Segment { kind: ABSORBER, parent: 0, angle: 0.0, length: 1.4, width: 1.4, mirror: 0 }
+        let mut wires = [0.0; 112]
+        wires[64] = 0.5
+        wires[65] = 0.5
+        wires[66] = 0.5
+        Genome { segments, wires }
+    }
+
+    /// How many segments it has: they're kept together, first to last.
+    pub fn count(&self) -> usize {
+        let mut n: usize = 0
+        for i in 0..SEGMENTS {
+            if .segments[i].kind != EMPTY { n = n + 1 }
+        }
+        n
+    }
+
+    /// How much brain there is to keep alive: all its wires' strengths together.
+    pub fn brain(&self) -> f32 {
+        let mut all = 0.0
+        for i in 0..WIRES { all += .wires[i].abs() }
+        all
+    }
+
+    /// A child's genome: mostly the same, now and then changed a little.
+    pub fn mutated(&self, random: &mut Random) -> Genome {
+        let mut child = *self
+        for _ in 0..CHANGES {
+            if random.chance(CHANGE_CHANCE) {
+                child = child.changed(random.next_u32(), random.next_u32(), random.next(), random.next())
+            }
+        }
+        if random.chance(REWIRE_CHANCE) {
+            for _ in 0..3 {
+                let at = random.below(WIRES as u32) as usize
+                let by = (random.next() - 0.5) * 1.6
+                let cut = random.chance(0.15)
+                if at < WIRES {
+                    child.wires[at] = if cut { 0.0 } else { (child.wires[at] + by).clamp(-STRONGEST, STRONGEST) }
+                }
+            }
+        }
+        child
+    }
+
+    /// One change: which is by `pick`, where by `place`, how much by `a` and `b`, each 0 to 1.
+    fn changed(&self, pick: u32, place: u32, a: f32, b: f32) -> Genome {
+        let mut child = *self
+        let count = child.count()
+        if count == 0 { return child }
+        let at = (place >> 4) as usize % count
+        if at >= SEGMENTS { return child }
+        let mut part = child.segments[at]
+        let what = (pick >> 4) % 100
+        if what < 45 {
+            // Grown or shrunk a little.
+            part.length = (part.length * (0.7 + 0.6 * a)).clamp(SMALLEST, LARGEST)
+            part.width = (part.width * (0.7 + 0.6 * b)).clamp(SMALLEST, LARGEST)
+            child.segments[at] = part
+        } else if what < 58 {
+            part.angle = part.angle + (a - 0.5) * 1.5
+            child.segments[at] = part
+        } else if what < 70 {
+            // Mostly to a kind the body knows how to make already; now and then to any, which is how new kinds come.
+            let like = (b * count as f32) as usize % count
+            part.kind = if a < INVENTION { LEAF + (b * KINDS as f32) as u32 % KINDS } else if like < SEGMENTS {
+                child.segments[like].kind
+            } else { part.kind }
+            child.segments[at] = part
+        } else if what < 76 {
+            if at > 0 { part.mirror = 1 - part.mirror }
+            child.segments[at] = part
+        } else if what < 90 {
+            // A copy of it, grown from it: how bodies come to have more parts, each then free to change.
+            if count < SEGMENTS {
+                part.parent = at as u32
+                part.angle = (a - 0.5) * 2.0 * f32::PI
+                part.mirror = if b < 0.3 { 1 } else { 0 }
+                child.segments[count] = part
+            }
+        } else if count > 1 {
+            // The last is lost: nothing grows from it.
+            let last = count - 1
+            if last < SEGMENTS { child.segments[last] = NOTHING }
+        }
+        child
+    }
+}

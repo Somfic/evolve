@@ -1,0 +1,128 @@
+//! The sea: its size, its light, and what's dissolved and dead in each cell of it.
+use som::gpu
+use som::mem
+use wgpu
+
+/// The sea is this wide and tall, and wraps round.
+pub @const SIZE: f32 = 1024.0
+/// Its water is kept in this many cells a side.
+pub @const FIELD: usize = 256
+pub @const CELLS: usize = 65536
+pub @const CELL: f32 = 4.0
+pub @const CELL_AREA: f32 = 16.0
+/// All the matter there is, for each cell. It never changes, only where it is and what it's in.
+pub @const MATTER_PER_CELL: u32 = 12288
+/// One in this many of what's in a cell goes to each of the four beside it, each tick.
+@const NUTRIENT_SPREAD: u32 = 12
+@const DETRITUS_SPREAD: u32 = 60
+/// One in this many of the detritus falls apart into nutrients by itself, each tick.
+@const DECAY: u32 = 4096
+/// A year, in ticks.
+@const YEAR: f32 = 6000.0
+
+/// The cell `pos` is in.
+@contract result < CELLS
+pub fn cell_of(pos: Vec2) -> usize {
+    let x = ((pos.x / CELL) as i32).clamp(0, 255) as usize
+    let y = ((pos.y / CELL) as i32).clamp(0, 255) as usize
+    (y * FIELD + x).min(CELLS - 1)
+}
+
+/// `p` brought back into the sea, round its edges.
+pub fn wrapped(p: Vec2) -> Vec2 = p - vec2((p.x / SIZE).floor(), (p.y / SIZE).floor()) * SIZE
+
+/// How light it is at `pos`, 0 to 1: bright and dark waters, and seasons that come from one side to the other.
+pub fn light_at(pos: Vec2, tick: u32) -> f32 {
+    let turn = f32::PI * 2.0 / SIZE
+    let patches = 0.5
+        + 0.25 * (pos.x * turn * 2.0 + (pos.y * turn).sin()).sin()
+        + 0.25 * (pos.y * turn * 3.0 + 1.0).cos()
+    let season = 1.0 + 0.25 * (tick as f32 * f32::PI * 2.0 / YEAR + pos.y * turn).sin()
+    ((0.15 + 0.85 * patches) * season).clamp(0.0, 1.0)
+}
+
+/// How strong the currents are, a unit of sea a tick, about.
+@const CURRENT: f32 = 0.012
+@const SWIRLS: u32 = 7
+
+/// Which way the water flows at `pos`: swirls of many sizes, slowly changing, so nowhere keeps what drifts into it.
+/// Each is a wave going its own way, flowing along its crests, and so are they all together: nothing piles up. A whole
+/// number of each fits across the sea, so they meet at its edges.
+pub fn flow_at(pos: Vec2, tick: u32) -> Vec2 {
+    let turn = f32::PI * 2.0 / SIZE
+    let mut flow = vec2(0.0, 0.0)
+    for i in 0..SWIRLS {
+        let mut random = Random::new(i, 77)
+        let across = random.below(11) as f32 - 5.0
+        let down = random.below(5) as f32 + 1.0
+        let wave = vec2(across, down)
+        let pace = (random.next() - 0.5) * 0.003
+        let phase = pos.dot(wave) * turn + random.next() * f32::PI * 2.0 + tick as f32 * pace
+        flow = flow + vec2(wave.y, -wave.x) * (phase.cos() * CURRENT * 2.5 / wave.length)
+    }
+    flow
+}
+
+/// What's in the water, for each cell. `_change` is what this tick's creatures put in less what they took.
+pub struct Water {
+    pub nutrient: gpu::Atomic<u32>
+    pub detritus: gpu::Atomic<u32>
+    pub nutrient_change: gpu::Atomic<i32>
+    pub detritus_change: gpu::Atomic<i32>
+    spare: gpu::Atomic<u32>
+}
+
+impl Water {
+    /// Half of all matter dissolved, half the soup life starts on; `taken` of the soup is in the first creatures.
+    pub fn new(gpu: &mut wgpu::Gpu) -> Water {
+        let water = Water {
+            nutrient: gpu.atomics(CELLS)
+            detritus: gpu.atomics(CELLS)
+            nutrient_change: gpu.atomics(CELLS)
+            detritus_change: gpu.atomics(CELLS)
+            spare: gpu.atomics(CELLS)
+        }
+        let mut nutrient = water.nutrient.plain()
+        let mut detritus = water.detritus.plain()
+        gpu.fill(&mut nutrient, (_i) => MATTER_PER_CELL / 2)
+        gpu.fill(&mut detritus, (_i) => MATTER_PER_CELL / 2)
+        water
+    }
+
+    /// The creatures' changes made, then each spread to the cells beside it. What leaves one cell is just what its
+    /// neighbours get, in whole units, so none is made or lost.
+    pub fn step(&mut self, gpu: &mut wgpu::Gpu) {
+        // The changes first, and decay, so that spreading reads finished cells.
+        let (nutrient, detritus) = (.nutrient, .detritus)
+        let (nutrient_change, detritus_change) = (.nutrient_change, .detritus_change)
+        gpu.each(CELLS, (i) => {
+            if i < nutrient.len && i < detritus.len && i < nutrient_change.len && i < detritus_change.len {
+                let dead = (detritus.get(i) as i32 + detritus_change.get(i)) as u32
+                let rotted = dead / DECAY
+                detritus.set(i, dead - rotted)
+                nutrient.set(i, (nutrient.get(i) as i32 + nutrient_change.get(i)) as u32 + rotted)
+            }
+        })
+        spread(gpu, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD)
+        spread(gpu, &mut .detritus, &mut .spare, DETRITUS_SPREAD)
+        gpu.clear(&mut .nutrient_change)
+        gpu.clear(&mut .detritus_change)
+    }
+}
+
+fn spread(gpu: &mut wgpu::Gpu, what: &mut gpu::Atomic<u32>, spare: &mut gpu::Atomic<u32>, share: u32) {
+    let now = what.plain()
+    let mut next = spare.plain()
+    gpu.fill(&mut next, (i) => {
+        let x = i % FIELD
+        let y = i / FIELD
+        let left = now.clamped(y * FIELD + (x + FIELD - 1) % FIELD)
+        let right = now.clamped(y * FIELD + (x + 1) % FIELD)
+        let up = now.clamped((y + FIELD - 1) % FIELD * FIELD + x)
+        let down = now.clamped((y + 1) % FIELD * FIELD + x)
+        let here = now.clamped(i)
+        let share = share.max(1)
+        here - here / share * 4 + left / share + right / share + up / share + down / share
+    })
+    mem::swap(what, spare)
+}

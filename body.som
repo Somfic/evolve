@@ -1,0 +1,168 @@
+//! A genome grown into a body: where its parts are, and what they let it do. Worked out once, at birth.
+use som::gpu
+
+/// Matter in a unit of area of body. Armour is this much again.
+pub @const DENSITY: f32 = 8192.0
+/// No part of a body is further than this from its middle.
+pub @const REACH: f32 = 8.0
+/// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
+@const UPKEEP: [f32; 7] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0]
+@const BRAIN_UPKEEP: f32 = 0.05
+/// How hard a unit of muscle pushes.
+@const PUSH: f32 = 0.5
+
+/// A grown part, a line with a round thickness, as the body lies facing +x, its first segment in the middle.
+@Copy
+pub struct Part {
+    pub from: Vec2
+    pub to: Vec2
+    pub radius: f32
+    pub kind: u32
+}
+
+@Copy
+pub struct Shape { pub parts: [Part; 16] }
+
+/// What a grown body can do. The first are areas of each kind.
+@Copy
+pub struct Traits {
+    pub leaf: f32
+    pub absorber: f32
+    pub mouth: f32
+    pub armour: f32
+    pub muscle: f32
+    pub eye: f32
+    pub area: f32
+    /// Its area, with armour counted twice: what it takes to build, in units of `DENSITY`.
+    pub weight: f32
+    pub upkeep: f32
+    pub reach: f32
+    /// How the water holds it back, going forward and sideways, and turning.
+    pub drag: Vec2
+    pub spin_drag: f32
+    /// How its left and right muscles push it, and turn it.
+    pub push_left: Vec2
+    pub push_right: Vec2
+    pub turn_left: f32
+    pub turn_right: f32
+}
+
+@const NO_PART: Part = Part { from: vec2(0.0, 0.0), to: vec2(0.0, 0.0), radius: 0.0, kind: 0 }
+/// A segment with no part: it, and what would grow from it, found no room.
+@const UNGROWN: usize = 99
+
+pub fn toward(angle: f32) -> Vec2 = vec2(angle.cos(), angle.sin())
+
+pub fn turned(v: Vec2, angle: f32) -> Vec2 {
+    let to = toward(angle)
+    vec2(v.x * to.x - v.y * to.y, v.x * to.y + v.y * to.x)
+}
+
+/// How far `p` is from the line between `a` and `b`.
+pub fn from_line(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let along = b - a
+    let k = ((p - a).dot(along) / along.dot(along).max(0.0001)).clamp(0.0, 1.0)
+    (p - a - along * k).length
+}
+
+fn flipped(p: Part) -> Part = Part { from: vec2(p.from.x, -p.from.y), to: vec2(p.to.x, -p.to.y), ..p }
+
+impl Genome {
+    /// The body it grows: each segment from the end of its parent, on both sides where it's mirrored.
+    pub fn grown(&self) -> Shape {
+        let mut parts = [NO_PART; 16]
+        let mut place = [UNGROWN; 16]
+        let mut angles = [0.0; 16]
+        let mut both = [false; 16]
+        let mut count: usize = 0
+        for i in 0..SEGMENTS {
+            let s = .segments[i]
+            break if s.kind == EMPTY
+            let mut angle = 0.0
+            let mut from = vec2(s.length * -0.5, 0.0)
+            let mut twin = false
+            if i > 0 {
+                let p = (s.parent as usize).min(SEGMENTS - 1)
+                let at = place[p]
+                continue if at >= SEGMENTS
+                let parent = parts[at]
+                angle = angles[p] + s.angle
+                // The first segment has a front and a back to grow from.
+                from = if p == 0 && s.angle.cos() < 0.0 { parent.from } else { parent.to }
+                twin = both[p] || s.mirror != 0
+            }
+            let part = Part { from, to: from + toward(angle) * s.length, radius: s.width * 0.5, kind: s.kind }
+            continue if part.to.length + part.radius > REACH || count >= SEGMENTS
+            parts[count] = part
+            place[i] = count
+            angles[i] = angle
+            count = count + 1
+            if twin && count < SEGMENTS {
+                parts[count] = flipped(part)
+                both[i] = true
+                count = count + 1
+            }
+        }
+        Shape { parts }
+    }
+}
+
+impl Shape {
+    pub fn traits(&self, brain: f32) -> Traits {
+        let mut areas = [0.0; 7]
+        let mut t = Traits {
+            leaf: 0.0
+            absorber: 0.0
+            mouth: 0.0
+            armour: 0.0
+            muscle: 0.0
+            eye: 0.0
+            area: 0.0
+            weight: 0.0
+            upkeep: brain * BRAIN_UPKEEP
+            reach: 0.0
+            drag: vec2(0.5, 0.5)
+            spin_drag: 0.5
+            push_left: vec2(0.0, 0.0)
+            push_right: vec2(0.0, 0.0)
+            turn_left: 0.0
+            turn_right: 0.0
+        }
+        for i in 0..SEGMENTS {
+            let p = .parts[i]
+            break if p.kind == EMPTY
+            let kind = (p.kind as usize).min(6)
+            let along = p.to - p.from
+            let length = along.length
+            let width = p.radius * 2.0
+            let area = length * width
+            let middle = (p.from + p.to) * 0.5
+            let way = along / length.max(0.0001)
+            areas[kind] = areas[kind] + area
+            t.area += area
+            t.upkeep += area * UPKEEP[kind]
+            t.reach = t.reach.max(p.from.length + p.radius).max(p.to.length + p.radius)
+            t.drag = t.drag
+                + vec2(length * way.y.abs() + width * way.x.abs(), length * way.x.abs() + width * way.y.abs())
+            t.spin_drag += area * (middle.dot(middle) + length * length / 12.0)
+            if p.kind == MUSCLE {
+                // It beats against the water at its far end, which pushes the body the other way.
+                let push = way * (-area * PUSH)
+                let turn = middle.x * push.y - middle.y * push.x
+                let left = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }
+                t.push_left = t.push_left + push * left
+                t.turn_left += turn * left
+                t.push_right = t.push_right + push * (1.0 - left)
+                t.turn_right += turn * (1.0 - left)
+            }
+        }
+        t.leaf = areas[1]
+        t.absorber = areas[2]
+        t.mouth = areas[3]
+        t.armour = areas[4]
+        t.muscle = areas[5]
+        t.eye = areas[6]
+        t.weight = t.area + t.armour
+        t
+    }
+}

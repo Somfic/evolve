@@ -1,0 +1,112 @@
+@draft file
+//! One creature, taken out of the sea: a picture of it by itself, and all that it is as JSON for other programs.
+use som::gpu
+use som::io
+use wgpu
+
+@const KIND_NAMES: [string; 7] = ["none", "leaf", "absorber", "mouth", "armour", "muscle", "eye"]
+/// What a brain hears, in the order of its wires: senses, then memories.
+@const HEARD: [string; 16] = [
+    "always"
+    "energy"
+    "light"
+    "food"
+    "food to its left"
+    "light ahead"
+    "light to its left"
+    "pain"
+    "how near what it sees is"
+    "what it sees being to its left"
+    "how leafy what it sees is"
+    "how big what it sees is"
+    "memory 1"
+    "memory 2"
+    "memory 3"
+    "memory 4"
+]
+@const DECIDED: [string; 7] = ["push left", "push right", "bite", "memory 1", "memory 2", "memory 3", "memory 4"]
+
+pub fn kind_name(kind: u32) -> string = "{KIND_NAMES[kind as usize]}"
+pub fn heard(from: usize) -> string = "{HEARD[from]}"
+pub fn decided(to: usize) -> string = "{DECIDED[to]}"
+
+/// The wire from what's `heard` to what's `decided`.
+pub fn wire_of(genome: &Genome, from: usize, to: usize) -> f32 {
+    genome.wires[if to < DECISIONS { deciding(from, to) } else { remembering(from, to - DECISIONS) }]
+}
+
+/// Two decimals are plenty.
+fn short(x: f32) -> f32 = (x * 100.0).round() / 100.0
+
+/// Everything about `p`, as JSON. No name has a quote in it.
+fn as_json(p: &Portrait, species: u32, tree: &Taxonomy, tick: u32) -> string {
+    let mut family = ""
+    for g, rank in tree.ranks_of(species) {
+        family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups.as_slice()[g as usize].name}\""
+    }
+    let mut genes = ""
+    for s, i in p.genome.segments {
+        break if s.kind == EMPTY
+        genes = "{genes}{if i == 0 { "" } else { ",\n" }}    {{ \"kind\": \"{kind_name(s.kind)}\", \"grows_from\": {s.parent}, \"angle\": {short(s.angle)}, \"length\": {short(s.length)}, \"width\": {short(s.width)}, \"mirrored\": {s.mirror != 0} }}"
+    }
+    let mut body = ""
+    for part, i in p.genome.grown().parts {
+        break if part.kind == EMPTY
+        body = "{body}{if i == 0 { "" } else { ",\n" }}    {{ \"kind\": \"{kind_name(part.kind)}\", \"from\": [{short(part.from.x)}, {short(part.from.y)}], \"to\": [{short(part.to.x)}, {short(part.to.y)}], \"radius\": {short(part.radius)} }}"
+    }
+    let mut brain = ""
+    for to in 0..(DECISIONS + MEMORY) {
+        let mut wires = ""
+        for from in 0..(SENSES + MEMORY) {
+            let wire = wire_of(&p.genome, from, to)
+            continue if wire.abs() < 0.005
+            wires = "{wires}{if wires.len == 0 { "" } else { ", " }}\"{heard(from)}\": {short(wire)}"
+        }
+        brain = "{brain}{if to == 0 { "" } else { ",\n" }}    \"{decided(to)}\": {{ {wires} }}"
+    }
+    let diet = p.diet()
+    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
+}
+
+/// Writes the creature in `slot` to a `.json` and a `.png` of one name, which it gives.
+pub fn export(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, p: &Portrait, slot: u32) -> string!{
+    let species = tree.species_of(&p.creature, slot, life.tick)
+    let called = tree.groups.as_slice()[species as usize].name.replace(" ", "-")
+    let name = "{small(called)}-{life.tick}-{slot}"
+    io::File::write("{name}.json", as_json(p, species, tree, life.tick))?
+
+    // Whole and unhurt, facing right.
+    let mut c = p.creature
+    c.heading = 0.0
+    c.spun = 0.0
+    c.hurt = 0.0
+    c.matter = 4000000000
+    let body = p.traits
+    let seen = Seen::of(life, 0.0, 0)
+    let mut low = vec2(1000.0)
+    let mut high = vec2(-1000.0)
+    for part in p.genome.grown().parts {
+        break if part.kind == EMPTY
+        let round = vec2(part.radius)
+        low = low.min(part.from - round).min(part.to - round)
+        high = high.max(part.from + round).max(part.to + round)
+    }
+    let middle = (low + high) * 0.5
+    let side: usize = 1024
+    let pixel = ((high.x - low.x).max(high.y - low.y) * 1.15 + 0.2) / side as f32
+    let mut picture: gpu::Image<Vec4> = gpu.image(side, side)
+    gpu.fill(&mut picture, (at) => {
+        // Over black and over white: what differs between them is what shows through.
+        let way = (at as Vec2 - vec2(512.0)) * pixel + middle
+        let dark = creature_look(&seen, slot as usize, c, body, way, pixel, vec3(0.0))
+        let light = creature_look(&seen, slot as usize, c, body, way, pixel, vec3(1.0))
+        let through = ((light.x - dark.x + light.y - dark.y + light.z - dark.z) / 3.0).clamp(0.0, 1.0)
+        let there = 1.0 - through
+        // Its shadow, which is at most 0.35 dark, is left out.
+        let solid = ((there - 0.35) / 0.65).clamp(0.0, 1.0)
+        let colour = dark / there.max(0.001)
+        vec4(colour.x.min(1.0), colour.y.min(1.0), colour.z.min(1.0), solid)
+    })
+    picture.save_png(gpu, "{name}.png")?
+    name
+}

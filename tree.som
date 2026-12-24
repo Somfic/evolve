@@ -1,0 +1,385 @@
+@draft file
+//! The family tree as a picture: a row for each group of a rank, as thick as it was numerous at each time, branching off the
+//! one it came from. Those alive have a name beside them; between them, each that died out is a thin line, which says who it
+//! was when it's pointed at.
+use som::gpu
+use som::mem
+use cui
+use wgpu
+
+/// The most rows, and how high one is in points, for a living group and for one that's gone.
+@const ROWS: usize = 4096
+@const ROW: f32 = 24.0
+@const THIN: f32 = 6.0
+/// How many times across are kept.
+@const TIMES: usize = 256
+/// The picture's size, in pixels. It's only of the rows in sight.
+@const ACROSS: i32 = 1600
+@const DOWN: i32 = 1600
+/// The most branches in sight that are drawn.
+@const LINES: usize = 1024
+@const NAMES: f32 = 300.0
+
+/// A row, for the GPU: where its top is, in points from the first's, and its height.
+@Copy
+struct Branch {
+    colour: Vec3
+    top: f32
+    high: f32
+    /// When it began and when its counting did, 0 to 1 across.
+    began: f32
+    counted: f32
+}
+
+/// The line down from the row a group came from to its own.
+@Copy
+struct Line {
+    colour: Vec3
+    x: f32
+    top: f32
+    bottom: f32
+}
+
+pub struct TreeView {
+    pub open: bool
+    pub rank: i32
+    picture: gpu::Texture
+    handle: usize
+    branches: gpu::Buffer<Branch>
+    /// How many there were, 0 to 1 of the most of any, for each row and time.
+    many: gpu::Buffer<f32>
+    lines: gpu::Buffer<Line>
+    /// The groups in the rows, where each row's top is and, for each, the row it came from, and 1.
+    shown: List<u32>
+    rows: List<Branch>
+    off: List<u32>
+    /// How high all rows are together, how far down it's scrolled, and how much is in sight.
+    all: f32
+    scroll: f32
+    sight: Vec2
+    /// What the rows are of: the tick and the rank.
+    of: (u32, i32)
+}
+
+/// What was clicked in it.
+pub struct TreeAnswer {
+    pub closed: bool
+    /// A group, to be shown one of.
+    pub picked: u32?
+}
+
+@const NO_BRANCH: Branch = Branch { colour: vec3(0.0, 0.0, 0.0), top: 0.0, high: 0.0, began: 0.0, counted: 0.0 }
+@const NO_LINE: Line = Line { colour: vec3(0.0, 0.0, 0.0), x: 0.0, top: 0.0, bottom: 0.0 }
+
+impl TreeView {
+    pub fn new(gpu: &mut wgpu::Gpu, ui: &mut cui::Ui) -> TreeView {
+        let picture: gpu::Texture = gpu.blank(ACROSS, DOWN)
+        TreeView {
+            open: false
+            rank: 2
+            handle: ui.image_of(picture)
+            picture
+            branches: gpu.buffer(ROWS)
+            many: gpu.buffer(ROWS * TIMES)
+            lines: gpu.buffer(LINES)
+            shown: List::empty()
+            rows: List::empty()
+            off: List::empty()
+            all: 0.0
+            scroll: 0.0
+            sight: vec2(1.0, 1.0)
+            of: (0, -1)
+        }
+    }
+
+    /// Scrolls by `wheel` notches.
+    pub fn turn(&mut self, wheel: f32) { .scroll -= wheel * 60.0 }
+
+    /// Gives every group of the rank a row, below the one it came from: those that split off last first, so that no branch
+    /// crosses another. Past `ROWS` of them, the least of those that are gone are left out.
+    fn arrange(&mut self, gpu: &mut wgpu::Gpu, tree: &Taxonomy) {
+        let rank = .rank as usize
+        let groups = tree.groups.as_slice()
+        let mut found: List<u32> = List::empty()
+        for group, g in groups { if group.rank == rank { found.push(g as u32) } }
+        if found.len > ROWS {
+            found.sort(
+                g => if groups[*g as usize].alive > 0 { 0 as u32 } else { 4294967295 - groups[*g as usize].most }
+            )
+            while found.len > ROWS { found.pop() }
+        }
+        found.sort(g => groups[*g as usize].began)
+        let mut there: List<bool> = List::with_capacity(groups.len)
+        // For each group, the last that split off it, and the one that did before that, and 1.
+        let mut last: List<u32> = List::with_capacity(groups.len)
+        let mut before: List<u32> = List::with_capacity(groups.len)
+        for _ in groups {
+            there.push(false)
+            last.push(0)
+            before.push(0)
+        }
+        for g in found.as_slice() { there[g as usize] = true }
+        let mut roots: List<u32> = List::empty()
+        for g in found.as_slice() {
+            // From the nearest that has a row.
+            let mut from = tree.came_from(g)
+            for _ in 0..(groups.len) {
+                let f = from else break
+                break if there[f as usize]
+                from = tree.came_from(f)
+            }
+            if from {
+                before[g as usize] = last[from as usize]
+                last[from as usize] = g + 1
+            } else { roots.push(g) }
+        }
+        .shown.clear()
+        .off.clear()
+        // Rows still to be placed, each with the row it came from, and 1.
+        let mut waiting: List<(u32, u32)> = List::empty()
+        for g in roots.as_slice() { waiting.push((g, 0)) }
+        while waiting.len > 0 {
+            let next = waiting.pop() else break
+            let (g, off) = (next[0], next[1])
+            .shown.push(g)
+            .off.push(off)
+            let row = .shown.len as u32
+            // Those that split off first are placed last.
+            let mut its: List<u32> = List::empty()
+            let mut child = last[g as usize]
+            while child != 0 {
+                its.push(child - 1)
+                child = before[(child - 1) as usize]
+            }
+            while its.len > 0 {
+                let one = its.pop() else break
+                waiting.push((one, row))
+            }
+        }
+
+        let now = tree.tick.max(1) as f32
+        let mut most: u32 = 1
+        for g in .shown.as_slice() { most = most.max(groups[g as usize].most) }
+        let mut many: List<f32> = List::with_capacity(.shown.len * TIMES)
+        .rows.clear()
+        let mut top = 0.0
+        for g in .shown.as_slice() {
+            let group = &groups[g as usize]
+            let high = if group.alive > 0 { ROW } else { THIN }
+            .rows.push(
+                Branch {
+                    colour: colour_of(group.form.main() as u32)
+                    top
+                    high
+                    began: group.began as f32 / now
+                    counted: group.counted_from as f32 / now
+                }
+            )
+            top += high
+            for t in 0..TIMES {
+                let tick = (now * t as f32 / (TIMES - 1) as f32) as u32
+                let n = if tick < group.counted_from { 0 as u32 } else {
+                    group.counts.as_slice().get(((tick - group.counted_from) / ERA) as usize) else 0
+                }
+                many.push((n as f32 / most as f32).sqrt())
+            }
+        }
+        .all = top
+        gpu.write(&mut .branches, .rows.as_slice())
+        gpu.write(&mut .many, many.as_slice())
+    }
+
+    /// How much room there is for the rows and their names, in a window `wide` by `tall`.
+    fn room(wide: f32, tall: f32) -> Vec2 = vec2((wide - 24.0 - 32.0 - 14.0).max(NAMES + 100.0), (
+        tall - 24.0 - 32.0 - 52.0
+    ).max(60.0))
+
+    /// Draws the rows in sight, for a window `wide` by `tall`.
+    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, tree: &Taxonomy, wide: f32, tall: f32) {
+        let room = TreeView::room(wide, tall)
+        .sight = vec2(room.x - NAMES, room.y)
+        if .of[0] != tree.tick || .of[1] != .rank {
+            if .of[1] != .rank { .scroll = 0.0 }
+            .of = (tree.tick, .rank)
+            .arrange(gpu, tree)
+        }
+        .scroll = .scroll.clamp(0.0, (.all - .sight.y).max(0.0))
+        let (scroll, sight, count) = (.scroll, .sight, .rows.len)
+        let mut lines: List<Line> = List::empty()
+        for off, row in .off.as_slice() {
+            continue if off == 0 || lines.len >= LINES
+            let (from, to) = (.rows[(off - 1) as usize], .rows[row])
+            let line = Line {
+                colour: to.colour
+                x: to.began * sight.x
+                top: from.top + from.high * 0.5
+                bottom: to.top + to.high * 0.5
+            }
+            if line.bottom >= scroll && line.top <= scroll + sight.y { lines.push(line) }
+        }
+        let drawn = lines.len
+        gpu.write(&mut .lines, lines.as_slice())
+
+        let (branches, many, lines) = (.branches, .many, .lines)
+        gpu.fill(&mut .picture, (p) => {
+            // In points, from the top left of the first row.
+            let point = vec2(sight.x / ACROSS as f32, sight.y / DOWN as f32)
+            let at = (p as Vec2 + vec2(0.5)) * point + vec2(0.0, scroll)
+            let mut colour = vec3(0.022, 0.034, 0.054)
+            for k in 0..drawn {
+                let line = lines.clamped(k)
+                if at.y > line.top && at.y < line.bottom {
+                    let near = 1.0 - (at.x - line.x).abs().smoothstep(0.3, 1.1)
+                    colour = colour.mix(line.colour, near * 0.45)
+                }
+            }
+            // The row it's in: the last whose top is above it.
+            let mut low: usize = 0
+            let mut end = count
+            for _ in 0..13 {
+                if low + 1 < end {
+                    let half = (low + end) / 2
+                    if branches.clamped(half).top <= at.y { low = half } else { end = half }
+                }
+            }
+            let b = branches.clamped(low)
+            if count == 0 || at.y > b.top + b.high { return rgba(colour as Color, 1.0) }
+            let across = at.x / sight.x
+            let time = across * (TIMES - 1) as f32
+            let first = time as usize
+            let n = many.clamped(low * TIMES + first).mix(
+                many.clamped(low * TIMES + (first + 1).min(TIMES - 1))
+                time - first as f32
+            )
+            let from_middle = (at.y - b.top - b.high * 0.5).abs()
+            let alive = b.high > THIN
+            let bright = if alive { 1.0 } else { 0.7 }
+            if across >= b.began && across < b.counted {
+                colour = colour.mix(b.colour, 0.45 * (1.0 - from_middle.smoothstep(0.3, 1.1)))
+            }
+            if n > 0.0 {
+                // One that's gone is no thicker than its row.
+                let thick = (n * ROW * 0.46).max(0.9).min(b.high * 0.46)
+                let within = 1.0 - from_middle.smoothstep(thick - 0.5, thick + 0.5)
+                colour = colour.mix(b.colour * bright * (1.05 - 0.4 * (from_middle / thick).min(1.0)), within)
+            }
+            rgba(colour as Color, 1.0)
+        })
+    }
+
+    /// The panel, filling a window `wide` by `tall`. Where it is, and what was clicked.
+    pub fn panel(&mut self, ui: &cui::Ui, tree: &Taxonomy, wide: f32, tall: f32) -> (CuiRect, TreeAnswer) {
+        let ctx = ui.ctx
+        let mut answer = TreeAnswer { closed: false, picked: none }
+        let at = panel(ctx, "tree", (wide - 24.0).max(200.0), (tall - 24.0).max(100.0))
+        row(ctx, 12.0)
+        titled(
+            ctx
+            "Family tree"
+            20.0
+            PLAIN
+            "Time runs left to right, from the first cell to now. A row is as thick as the group was numerous, and starts where it split off. Thin lines died out. Click a living one to go to it."
+        )
+        let ranks: [cstr; 7] = ["Kingdoms", "Phyla", "Classes", "Orders", "Families", "Genera", "Species"]
+        let picking: CuiSegmentedOpts = zeroed()
+        cui_segmented_ex(ctx, "rank", &ranks[0] as *, 7, &mut .rank, &picking)
+        let (alive, ever) = tree.how_many(.rank as usize)
+        say(ctx, "{alive} alive of {ever}", 13.0, FAINT)
+        cui_spacer(ctx)
+        answer.closed = cross(ctx, "Close (T)")
+        cui_box_end(ctx)
+
+        let room = TreeView::room(wide, tall)
+        row(ctx, 4.0)
+        let mut both: CuiBox = zeroed()
+        both.dir = CuiDir::Stack
+        both.width = fixed(room.x)
+        both.height = fixed(room.y)
+        both.align = CuiAlign::Start
+        both.clip = true
+        cui_box_begin(ctx, &both)
+        let mut size: CuiImageOpts = zeroed()
+        size.width = fixed(.sight.x)
+        size.height = fixed(.sight.y)
+        size.radius = 6.0
+        cui_image_ex(ctx, .handle, &size)
+        .names(ctx, tree, room, &mut answer)
+        cui_box_end(ctx)
+        .bar(ctx, room.y)
+        cui_box_end(ctx)
+        cui_box_end(ctx)
+        (at, answer)
+    }
+
+    /// Over the picture, a strip for each row in sight that can be pointed at, and its name if it's alive.
+    fn names(&self, ctx: Ctx, tree: &Taxonomy, room: Vec2, answer: &mut TreeAnswer) {
+        // The rows may be of another rank than was just picked, until they're next drawn.
+        let mut column: CuiBox = zeroed()
+        column.width = fixed(room.x)
+        column.height = fixed(room.y)
+        column.clip = true
+        column.align = CuiAlign::Start
+        cui_column_begin(ctx, &column)
+        let mut begun = false
+        for b, i in .rows.as_slice() {
+            // From the first that's whole.
+            continue if b.top < .scroll
+            break if b.top + b.high > .scroll + room.y
+            if !begun {
+                cui_gap(ctx, b.top - .scroll)
+                begun = true
+            }
+            let g = .shown[i]
+            let group = &tree.groups.as_slice()[g as usize]
+            cui_push_id_int(ctx, g as i32)
+            let mut strip: CuiBox = zeroed()
+            strip.height = fixed(b.high)
+            strip.width = fixed(room.x)
+            strip.gap = 8.0
+            cui_row_begin(ctx, &strip)
+            let wide = if group.alive > 0 { .sight.x } else { room.x }
+            let it = cui_canvas(ctx, "strip", fixed(wide), fixed(b.high), unpainted, mem::null(), 0)
+            let when = if group.alive > 0 { "{group.alive} alive" } else {
+                "died out around tick {group.counted_from + group.counts.len as u32 * ERA}"
+            }
+            cui_tooltip(ctx, "{group.name}: {when}. Split off at tick {group.began}, {group.most} at most.".c_str)
+            if group.alive > 0 {
+                if it.clicked { answer.picked = g }
+                if cui_link(ctx, group.name.c_str) { answer.picked = g }
+                say(ctx, "{group.alive}", 12.0, FAINT)
+            }
+            cui_box_end(ctx)
+            cui_pop_id(ctx)
+        }
+        cui_box_end(ctx)
+    }
+
+    /// The scrollbar, where there's more than is in sight.
+    fn bar(&mut self, ctx: Ctx, high: f32) {
+        return if .all <= high
+        let thumb = (high * high / .all).max(28.0)
+        let most = .all - high
+        let mut track: CuiBox = zeroed()
+        track.dir = CuiDir::Stack
+        track.width = fixed(10.0)
+        track.height = fixed(high)
+        track.radius = 5.0
+        track.bg = painted(1.0, 1.0, 1.0, 0.06)
+        track.align = CuiAlign::Start
+        cui_box_begin(ctx, &track)
+        let column: CuiBox = zeroed()
+        cui_column_begin(ctx, &column)
+        cui_gap(ctx, (high - thumb) * (.scroll / most).clamp(0.0, 1.0))
+        let mut knob: CuiBox = zeroed()
+        knob.width = fixed(10.0)
+        knob.height = fixed(thumb)
+        knob.radius = 5.0
+        knob.bg = painted(1.0, 1.0, 1.0, 0.30)
+        cui_box_begin(ctx, &knob)
+        cui_box_end(ctx)
+        cui_box_end(ctx)
+        let it = cui_canvas(ctx, "scrollbar", fixed(10.0), fixed(high), unpainted, mem::null(), 0)
+        if it.pressed { .scroll = ((it.mouse.y - thumb * 0.5) / (high - thumb).max(1.0)).clamp(0.0, 1.0) * most }
+        cui_box_end(ctx)
+    }
+}

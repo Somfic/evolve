@@ -1,0 +1,51 @@
+//! What a creature senses, and what its brain makes of it. The wiring is all inherited: nothing is learned or told.
+use som::gpu
+
+/// What a brain is told, each about -1 to 1. What's seen is 0 when nothing is.
+@Copy
+pub struct Senses { pub values: [f32; 12] }
+
+/// What a creature does this tick, and what its brain keeps for the next.
+@Copy
+pub struct Act {
+    /// The creature it bites, and 1; 0 for none.
+    pub target: u32
+    /// How much it asks to bite off, matter.
+    pub bite: u32
+    /// How hard its muscles push, 0 to 1.
+    pub left: f32
+    pub right: f32
+    pub memory: [f32; 4]
+}
+
+pub @const STILL: Act = Act { target: 0, bite: 0, left: 0.0, right: 0.0, memory: [0.0; 4] }
+
+/// A brain's decisions: how hard to push left and right, and whether to bite, and its new memory.
+@Copy
+pub struct Thought {
+    pub left: f32
+    pub right: f32
+    pub bite: f32
+    pub memory: [f32; 4]
+}
+
+pub fn think(wires: &[f32; 112], senses: Senses, memory: [f32; 4]) -> Thought {
+    let mut told = [0.0; 16]
+    for i in 0..SENSES { told[i] = senses.values[i] }
+    for i in 0..MEMORY { told[SENSES + i] = memory[i] }
+    let mut kept = [0.0; 4]
+    for to in 0..MEMORY {
+        let mut sum = 0.0
+        for from in 0..16 { sum += told[from] * wires[from * MEMORY + to] }
+        kept[to] = sum.clamp(-1.0, 1.0)
+    }
+    // Decided by what's sensed and what's just been made of it.
+    for i in 0..MEMORY { told[SENSES + i] = kept[i] }
+    let mut decided = [0.0; 3]
+    for to in 0..DECISIONS {
+        let mut sum = 0.0
+        for from in 0..16 { sum += told[from] * wires[64 + from * DECISIONS + to] }
+        decided[to] = sum
+    }
+    Thought { left: decided[0].clamp(0.0, 1.0), right: decided[1].clamp(0.0, 1.0), bite: decided[2], memory: kept }
+}

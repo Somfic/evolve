@@ -1,0 +1,242 @@
+//! Names for species and the groups they're in, that say what a body is like: a small one of three leaves is a `Microtrifrond`.
+//! Only words: nothing in the world goes by them.
+
+@const KIND_WORDS: [string; 6] = ["leaf", "absorber", "mouth", "armour", "muscle", "eye"]
+
+/// How a body is built, as far as names and kinship go by it: what part of its area is each kind, and so on.
+@Copy
+pub struct Form {
+    /// From `LEAF` on, together 1.
+    pub shares: [f32; 6]
+    /// Its area, as a power of 2.
+    pub size: f32
+    pub parts: f32
+    /// What part of its parts have a mirrored twin.
+    pub paired: f32
+}
+
+impl Form {
+    pub fn has(&self, kind: usize) -> bool = (.shares.get(kind - 1) else 0.0) > 0.0
+
+    /// The kind most of it is of.
+    pub fn main(&self) -> usize {
+        let mut most = 0.0
+        let mut main: usize = 1
+        for share, i in .shares {
+            if share > most {
+                most = share
+                main = i + 1
+            }
+        }
+        main
+    }
+
+    /// The kind there's most of after `main`, if there's another.
+    pub fn second(&self) -> usize? {
+        let main = .main()
+        let mut most = 0.0
+        let mut second: usize? = none
+        for share, i in .shares {
+            if share > most && i + 1 != main {
+                most = share
+                second = i + 1
+            }
+        }
+        second
+    }
+
+    /// What it is made of, in words: `leaf, muscle`, the most first.
+    pub fn words(&self) -> string {
+        let mut left = .shares
+        let mut text = ""
+        for _ in 0..6 {
+            let mut most = 0.0
+            let mut at: usize = 0
+            for share, i in left {
+                if share > most {
+                    most = share
+                    at = i
+                }
+            }
+            break if most <= 0.0
+            if at < 6 { left[at] = 0.0 }
+            let word = KIND_WORDS.get_ref(at) else break
+            text = if text.len == 0 { "{*word}" } else { "{text}, {*word}" }
+        }
+        text
+    }
+
+    /// How unlike two bodies are: 0 for the same, about 2.5 for two with no kind of part in common.
+    pub fn unlike(&self, other: &Form) -> f32 {
+        let mut sum = 0.0
+        for share, i in .shares {
+            let its = other.shares.get(i) else 0.0
+            sum += (share - its).abs()
+            if (share > 0.0) != (its > 0.0) { sum += 0.25 }
+        }
+        sum
+            + (.size - other.size).abs() * 0.25
+            + (.parts.max(1.0).log2() - other.parts.max(1.0).log2()).abs() * 0.35
+            + (.paired - other.paired).abs() * 0.4
+    }
+}
+
+/// The words a name is picked from, split at spaces. `turn` past the end starts again.
+fn pick(words: string, turn: u32) -> string {
+    let all = words.split(" ")
+    let n = all.len.max(1)
+    let word = all.as_slice().get_ref(turn as usize % n) else return ""
+    "{*word}"
+}
+
+mod fn small(word: string) -> string {
+    let first = word.get(0) else return word
+    if first < 65 || first > 90 { return word }
+    let letter = [first + 32]
+    "{string::from_bytes(&letter)}{word.slice(1, word.len) else ""}"
+}
+
+/// `word` with a capital first.
+mod fn capital(word: string) -> string {
+    let first = word.get(0) else return word
+    if first < 97 || first > 122 { return word }
+    let letter = [first - 32]
+    "{string::from_bytes(&letter)}{word.slice(1, word.len) else ""}"
+}
+
+pub fn plural(word: string) -> string {
+    if word.ends_with("leaf") { return "{word.slice(0, word.len - 1) else word}ves" }
+    if word.ends_with("s") || word.ends_with("sh") || word.ends_with("ch") { return "{word}es" }
+    "{word}s"
+}
+
+/// Words for a kind of part, the plainest first.
+fn nouns(kind: usize) -> string = match kind {
+    1 => "leaf frond blade petal fern sprout"
+    2 => "sponge soaker sipper drinker mop"
+    3 => "jaw mouth biter maw fang snapper"
+    4 => "shell plate shield crust helmet"
+    5 => "tail fin paddle swimmer flipper"
+    _ => "eye gazer watcher lookout"
+}
+
+/// What there's second most of, before a noun.
+fn also(kind: usize) -> string = match kind {
+    1 => "leaf"
+    2 => "sponge"
+    3 => "jaw"
+    4 => "shell"
+    5 => "tail"
+    _ => "eye"
+}
+
+fn count_word(form: &Form) -> string {
+    if form.parts < 1.5 { "mono" } else if form.parts < 2.5 { "bi" } else if form.parts < 3.5 {
+        "tri"
+    } else if form.parts < 4.5 {
+        "quad"
+    } else { "poly" }
+}
+
+fn size_word(form: &Form) -> string {
+    if form.size < -0.5 { "nano" } else if form.size < 0.7 { "micro" } else if form.size > 3.5 {
+        "giga"
+    } else if form.size > 2.3 {
+        "mega"
+    } else { "" }
+}
+
+/// Put first when a name is taken.
+@const ANOTHER: string = "new far deep old wild dark pale lone high low odd half true false twin blue grey red night dawn"
+
+/// A genus, by its size, how many parts it has and of what: the plainest that isn't taken.
+pub fn genus_name<F: fn(&string) -> bool>(form: &Form, random: &mut Random, taken: F) -> string {
+    let words = nouns(form.main())
+    let other = form.second()
+    for turn in 0..300 {
+        let noun = pick(words, if turn < 6 { turn } else { random.next_u32() >> 8 })
+        let mut name = "{size_word(form)}{count_word(form)}"
+        // What else it has tells it from others like it, or comes in at once where that's much of it.
+        if other && (form.shares.get(other - 1) else 0.0) > 0.1 { name = "{name}{also(other)}-" }
+        name = "{name}{noun}"
+        if turn >= 6 { name = "{pick(ANOTHER, random.next_u32() >> 8)}{name}" }
+        if turn >= 60 { name = "{pick(ANOTHER, random.next_u32() >> 8)}{name}" }
+        let name = capital(name)
+        if !taken(&name) { return name }
+    }
+    "Nameless"
+}
+
+/// A group above a family. `rank` 0 is a kingdom, 1 a phylum, 2 a class.
+pub fn group_name<F: fn(&string) -> bool>(rank: usize, form: &Form, random: &mut Random, taken: F) -> string {
+    let words = nouns(form.main())
+    let other = form.second()
+    let mut name = ""
+    for turn in 0..300 {
+        let mut noun = pick(words, if turn < 6 { turn } else { random.next_u32() >> 8 })
+        if turn >= 6 { noun = "{pick(ANOTHER, random.next_u32() >> 8)}{noun}" }
+        if turn >= 60 { noun = "{pick(ANOTHER, random.next_u32() >> 8)}{noun}" }
+        name = match rank {
+            0 => "{noun}kind"
+            1 => if other { "{also(other)}-{noun} bodies" } else { "plain {noun} bodies" }
+            _ => plural("{size_word(form)}{count_word(form)}{noun}")
+        }
+        name = capital(name)
+        if !taken(&name) { return name }
+    }
+    name
+}
+
+/// The group round a genus: a family, or an order.
+pub fn round_genus(rank: usize, genus: string) -> string = if rank == 4 { "{genus} family" } else { "{genus} order" }
+
+/// What tells a species from the one it came from, as an adjective.
+pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut Random, taken: F) -> string {
+    let mut words = ""
+    for kind in 1..7 {
+        let now = form.shares.get(kind - 1) else 0.0
+        let then = before.shares.get(kind - 1) else 0.0
+        if now > then + 0.12 || now > 0.0 && then == 0.0 {
+            let gained = match kind {
+                1 => "Leafy Green Sunny"
+                2 => "Spongy Thirsty Muddy"
+                3 => "Toothy Hungry Fierce"
+                4 => "Armoured Tough Hard"
+                5 => "Swift Strong Restless"
+                _ => "Watchful Keen Wide-eyed"
+            }
+            words = "{words} {gained}"
+        }
+    }
+    if form.size > before.size + 0.4 { words = "{words} Big Great Stout" }
+    if form.size < before.size - 0.4 { words = "{words} Little Dwarf Slight" }
+    if form.parts > before.parts + 0.5 { words = "{words} Branching Many-armed" }
+    if form.parts < before.parts - 0.5 { words = "{words} Simple Bare" }
+    if form.paired > before.paired + 0.2 { words = "{words} Balanced Winged" }
+    let words = words.trim()
+    let plain = "Common Drifting Northern Southern Eastern Western Pale Dark Shy Lonely Quiet Plain Humble Elegant Curious Odd Wandering Sleepy Lucky Stubborn Speckled Smooth Rough Coastal"
+    for turn in 0..60 {
+        let word = pick(if turn < 8 && words.len > 0 { words } else { plain }, random.next_u32() >> 8)
+        if !taken(&word) { return word }
+    }
+    for _ in 0..100 {
+        let (first, then) = (pick(plain, random.next_u32() >> 8), pick(plain, random.next_u32() >> 8))
+        let same = first == then
+        let word = "{first} {small(then)}"
+        if !same && !taken(&word) { return word }
+    }
+    "Other"
+}
+
+@test
+fn names_say_what_a_body_is_like() {
+    let mut random = Random::new(1)
+    let form = Form { shares: [0.6, 0.0, 0.0, 0.4, 0.0, 0.0], size: 0.0, parts: 3.0, paired: 0.0 }
+    let first = genus_name(&form, &mut random, (_name) => false)
+    assert(first == "Microtrishell-leaf", "{first}")
+    assert(group_name(0, &form, &mut random, (_name) => false) == "Leafkind", "a kingdom")
+    assert(group_name(1, &form, &mut random, (_name) => false) == "Shell-leaf bodies", "a phylum")
+    assert(group_name(2, &form, &mut random, (_name) => false) == "Microtrileaves", "a class")
+    let second = genus_name(&form, &mut random, (name) => name.ends_with("leaf"))
+    assert(second.ends_with("frond"), "another word when one is taken: {second}")
+}

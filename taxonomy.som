@@ -1,0 +1,509 @@
+@draft file
+//! Who descends from whom, and the groups that makes, with ranks as Linnaeus had them. It only watches: nothing in the world
+//! goes by it.
+//!
+//! Every `ERA` each living creature is noted under its ancestor of the `ERA` before, which makes a tree with the first cell at
+//! its root, kept to those who have living descendants. A species is an ancestor and all who came from it, but for those who
+//! have since become species of their own. That
+//! happens to the oldest ancestor whose body is unlike enough to its species' first, once enough of its descendants live.
+//!
+//! What's too unlike its genus starts a new one. A genus too unlike the first of its family gets a family of its own once
+//! enough of it live, and so on up to a kingdom, which takes a good part of everyone alive. So groups lie within groups, each
+//! came from one ancestor, and what has a name keeps it.
+use som::gpu
+use som::mem
+use wgpu
+
+pub @const RANKS: usize = 7
+pub @const SPECIES: usize = 6
+@const GENUS: usize = 5
+pub @const RANK_NAMES: [string; 7] = ["Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"]
+
+/// How unlike the first of its group a body may be and still belong, for each rank.
+@const ALIKE: [f32; 7] = [2.3, 2.05, 1.8, 1.5, 1.2, 0.9, 0.6]
+/// What part of all alive a group has to be for each rank, and how many at least.
+@const PART: [f32; 7] = [0.04, 0.02, 0.01, 0.005, 0.0025, 0.0, 0.0]
+@const ENOUGH: u32 = 50
+
+pub @const NOTHING_BEFORE: u32 = 4294967295
+
+/// A creature as the GPU notes it: its ancestor's slot and 1 (0 for an empty slot), and its form, packed.
+@Copy
+struct Sighting {
+    ancestor: u32
+    /// Its parts' shares of its area, a byte each: leaf, absorber, mouth and armour.
+    shares: u32
+    /// Muscle and eye, a byte each; its size; and 4 bits each of how many parts it has and how many are twins.
+    more: u32
+}
+
+fn form_of(s: Sighting) -> Form {
+    let byte = (word: u32, at: u32) => (word >> at & 255) as f32
+    let mut shares = [
+        byte(s.shares, 0)
+        byte(s.shares, 8)
+        byte(s.shares, 16)
+        byte(s.shares, 24)
+        byte(s.more, 0)
+        byte(s.more, 8)
+    ]
+    let mut sum = 0.0
+    for share in shares { sum += share }
+    for share in &mut shares { *share = *share / sum.max(1.0) }
+    let parts = (s.more >> 24 & 15) as f32 + 1.0
+    Form { shares, size: byte(s.more, 16) / 16.0 - 4.0, parts, paired: (s.more >> 28) as f32 / parts }
+}
+
+/// Someone who lived, and has living descendants: a creature as it was at the `ERA` it was noted.
+@Copy
+struct Node {
+    /// Where its ancestor is in the list, always before it.
+    parent: u32
+    seen: Sighting
+    tick: u32
+    species: u32
+    /// How many of its living descendants are of its own species, and how many there are.
+    own: u32
+    all: u32
+}
+
+/// A species, genus or any other group.
+pub struct Group {
+    pub rank: usize
+    pub name: string
+    /// The genus it's named after, itself for one.
+    genus: string
+    /// The group it's in, one rank up; itself for a kingdom.
+    pub within: u32
+    /// The species it came from; `NOTHING_BEFORE` for the first.
+    pub from: u32
+    /// The first of it: what the rest are compared with, and when it lived.
+    pub form: Form
+    pub began: u32
+    /// How many are alive, how many ever were at once, and how many at each `ERA` from `counted_from` on, while any lived.
+    pub alive: u32
+    pub most: u32
+    pub counted_from: u32
+    pub counts: List<u32>
+}
+
+pub struct Taxonomy {
+    pub groups: List<Group>
+    nodes: List<Node>
+    /// Each slot's node, and 1, as of `tick`.
+    here: List<u32>
+    pub tick: u32
+    seed: u32
+    noted: gpu::Buffer<Sighting>
+    notes: List<Sighting>
+}
+
+impl Taxonomy {
+    /// Starts with a world that has just begun.
+    pub fn new(gpu: &mut wgpu::Gpu, life: &Life) -> Taxonomy {
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0 }
+        let mut tree = Taxonomy {
+            groups: List::empty()
+            nodes: List::empty()
+            here: List::empty()
+            tick: 0
+            seed: life.seed
+            noted: gpu.buffer(SLOTS)
+            notes: List::empty()
+        }
+        for _ in 0..SLOTS {
+            tree.notes.push(empty)
+            tree.here.push(1)
+        }
+        tree.note(gpu, life)
+        // All of the first are the same, and come from the one before them.
+        for s in tree.notes.as_slice() {
+            if s.ancestor != 0 {
+                tree.nodes.push(Node { parent: 0, seen: s, tick: 0, species: 0, own: 0, all: 0 })
+                break
+            }
+        }
+        let first = form_of(tree.nodes[0].seen)
+        let species = tree.found(NOTHING_BEFORE, first, 0)
+        tree.nodes[0].species = species
+        tree.sort_out(life.tick)
+        tree
+    }
+
+    /// Writes all of it.
+    mod fn save(&self, out: &mut Writing) {
+        out.put(&[.tick, .nodes.len as u32, .groups.len as u32])
+        out.put(.nodes.as_slice())
+        out.put(.here.as_slice())
+        for g in .groups.as_slice() {
+            out.put(&[g.rank as u32, g.within, g.from, g.began, g.alive, g.most, g.counted_from, g.counts.len as u32])
+            out.put(&[g.form])
+            out.put_text(&g.name)
+            out.put_text(&g.genus)
+            out.put(g.counts.as_slice())
+        }
+    }
+
+    /// What `save` wrote.
+    mod fn open(gpu: &mut wgpu::Gpu, from: &mut Opening, seed: u32) -> Taxonomy {
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0 }
+        let (tick, nodes, groups) = (from.number(), from.number(), from.number())
+        let mut tree = Taxonomy {
+            groups: List::empty()
+            nodes: from.some(nodes as usize, Node { parent: 0, seen: empty, tick: 0, species: 0, own: 0, all: 0 })
+            here: from.some(SLOTS, 0 as u32)
+            tick
+            seed
+            noted: gpu.buffer(SLOTS)
+            notes: List::empty()
+        }
+        for _ in 0..SLOTS { tree.notes.push(empty) }
+        for _ in 0..groups {
+            let mut n = [0 as u32; 8]
+            from.get(&mut n)
+            let mut form = [form_of(empty)]
+            from.get(&mut form)
+            let name = from.text()
+            let genus = from.text()
+            tree.groups.push(
+                Group {
+                    rank: n[0] as usize
+                    name
+                    genus
+                    within: n[1]
+                    from: n[2]
+                    form: form[0]
+                    began: n[3]
+                    alive: n[4]
+                    most: n[5]
+                    counted_from: n[6]
+                    counts: from.some(n[7] as usize, 0 as u32)
+                }
+            )
+        }
+        tree
+    }
+
+    /// Notes who's alive, if `life` has come to an `ERA`. To be called after each tick.
+    pub fn watch(&mut self, gpu: &mut wgpu::Gpu, life: &Life) {
+        if life.tick % ERA != 0 || life.tick == .tick { return }
+        .note(gpu, life)
+        .sort_out(life.tick)
+    }
+
+    fn note(&mut self, gpu: &mut wgpu::Gpu, life: &Life) {
+        let (creatures, traits, parts) = (life.creatures, life.traits, life.parts)
+        gpu.fill(&mut .noted, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter == 0 { return Sighting { ancestor: 0, shares: 0, more: 0 } }
+            let body = traits.clamped(i)
+            // Any there is at all counts as some.
+            let part = (area: f32) => if area <= 0.0 { 0 as u32 } else {
+                (area / body.area * 255.0).clamp(1.0, 255.0) as u32
+            }
+            let mut count: u32 = 0
+            let mut twins: u32 = 0
+            for k in 0..SEGMENTS {
+                let p = parts.clamped(i * SEGMENTS + k)
+                break if p.kind == EMPTY
+                count += 1
+                if k + 1 < SEGMENTS {
+                    let q = parts.clamped(i * SEGMENTS + k + 1)
+                    let same = q.kind == p.kind && q.to.x == p.to.x && q.to.y == -p.to.y && q.from.y == -p.from.y
+                    if same { twins += 2 }
+                }
+            }
+            let size = ((body.area.max(0.07).log2() + 4.0) * 16.0).clamp(0.0, 255.0) as u32
+            Sighting {
+                ancestor: c.ancestor + 1
+                shares: part(body.leaf) | part(body.absorber) << 8 | part(body.mouth) << 16 | part(body.armour) << 24
+                more: part(body.muscle)
+                    | part(body.eye) << 8
+                    | size << 16
+                    | (count.max(1) - 1).min(15) << 24
+                    | twins.min(15) << 28
+            }
+        })
+        gpu.read(&.noted, .notes.as_slice_mut())
+    }
+
+    /// Adds those noted to the tree, names what's new, counts everyone, and forgets who has no descendants left.
+    fn sort_out(&mut self, tick: u32) {
+        let before = .nodes.len
+        for node in .nodes.as_slice_mut() {
+            node.own = 0
+            node.all = 0
+        }
+        let mut here: List<u32> = List::with_capacity(SLOTS)
+        for s in .notes.as_slice() {
+            if s.ancestor == 0 {
+                here.push(0)
+                continue
+            }
+            let parent = .here[(s.ancestor - 1) as usize].max(1) - 1
+            let species = .nodes[parent as usize].species
+            .nodes.push(Node { parent, seen: s, tick, species, own: 1, all: 1 })
+            here.push(.nodes.len as u32)
+        }
+        // From the last back, so that all of one's descendants are counted before it's added to its own ancestor.
+        let mut i = .nodes.len
+        while i > 1 {
+            i -= 1
+            let node = .nodes[i]
+            let p = node.parent as usize
+            .nodes[p].all += node.all
+            if .nodes[p].species == node.species { .nodes[p].own += node.own }
+        }
+
+        // From the first on, so that the oldest ancestor that is unlike the rest founds the new species, and takes all who
+        // came from it along.
+        let mut was: List<u32> = List::with_capacity(.nodes.len)
+        for node in .nodes.as_slice() { was.push(node.species) }
+        for i in 1..(.nodes.len) {
+            let node = .nodes[i]
+            continue if node.all == 0
+            let p = node.parent as usize
+            let species = if was[i] == was[p] { .nodes[p].species } else { node.species }
+            .nodes[i].species = species
+            if node.own >= ENOUGH {
+                let form = form_of(node.seen)
+                if form.unlike(&.groups[species as usize].form) > ALIKE[SPECIES] {
+                    let new = .found(species, form, node.tick)
+                    .nodes[i].species = new
+                }
+            }
+        }
+
+        // Who is alive.
+        for group in .groups.as_slice_mut() { group.alive = 0 }
+        for i in before..(.nodes.len) {
+            let mut g = .nodes[i].species as usize
+            for _ in 0..RANKS {
+                .groups[g].alive += 1
+                g = .groups[g].within as usize
+            }
+        }
+        .raise(tick)
+        for group in .groups.as_slice_mut() {
+            group.most = group.most.max(group.alive)
+            if group.counts.len == 0 { group.counted_from = tick }
+            let ended = group.counts.len > 0 && group.counts[group.counts.len - 1] == 0
+            if !ended { group.counts.push(group.alive) }
+        }
+
+        // Only those with living descendants stay, and of a line with no branches only its ends.
+        let mut children: List<u32> = List::with_capacity(.nodes.len)
+        for _ in 0..(.nodes.len) { children.push(0) }
+        for i in 1..(.nodes.len) {
+            if .nodes[i].all > 0 { children[.nodes[i].parent as usize] += 1 }
+        }
+        let mut kept: List<Node> = List::empty()
+        let mut moved: List<u32> = List::with_capacity(.nodes.len)
+        for i in 0..(.nodes.len) {
+            let mut node = .nodes[i]
+            if i == 0 {
+                moved.push(0)
+                kept.push(node)
+                continue
+            }
+            let parent = moved[node.parent as usize]
+            let between = i < before
+                && children[i] == 1
+                && tick - node.tick > ERA * 40
+                && kept[parent as usize].species == node.species
+                && node.tick / ERA % 16 != 0
+            if node.all == 0 || between {
+                moved.push(parent)
+                continue
+            }
+            node.parent = parent
+            moved.push(kept.len as u32)
+            kept.push(node)
+        }
+        for at in here.as_slice_mut() {
+            if *at != 0 { *at = moved[(*at - 1) as usize] + 1 }
+        }
+        .nodes = kept
+        .here = here
+        .tick = tick
+    }
+
+    /// Makes a species of what is like `form` and came from the species `from`, in a genus of its own if it's too unlike.
+    fn found(&mut self, from: u32, form: Form, began: u32) -> u32 {
+        let mut rank: usize = 0
+        let mut within: u32 = 0
+        if from != NOTHING_BEFORE {
+            let above = .ranks_of(from)
+            let alike = form.unlike(&.groups[above[GENUS] as usize].form) <= ALIKE[GENUS]
+            rank = if alike { SPECIES } else { GENUS }
+            within = above[rank - 1]
+        }
+        let mut random = Random::new(.groups.len as u32, .seed, began)
+        let genus = if rank == SPECIES { "{.groups[within as usize].name}" } else {
+            genus_name(&form, &mut random, (name) => .taken(name))
+        }
+        for r in rank..RANKS {
+            let name = match r {
+                3 => round_genus(3, "{genus}")
+                4 => round_genus(4, "{genus}")
+                5 => "{genus}"
+                6 => {
+                    let before = if from == NOTHING_BEFORE { form } else { .groups[from as usize].form }
+                    let word = if from == NOTHING_BEFORE { "First" } else {
+                        epithet(&form, &before, &mut random, (word) => .taken(&"{*word} {small("{genus}")}"))
+                    }
+                    "{word} {small("{genus}")}"
+                }
+                _ => group_name(r, &form, &mut random, (name) => .taken(name))
+            }
+            let me = .groups.len as u32
+            if r == 0 { within = me }
+            .groups.push(
+                Group {
+                    rank: r
+                    name
+                    genus: "{genus}"
+                    within
+                    from
+                    form
+                    began
+                    alive: 0
+                    most: 0
+                    counted_from: 0
+                    counts: List::empty()
+                }
+            )
+            within = me
+        }
+        within
+    }
+
+    /// Gives what has become too big and is too unlike for the group it's in one of its own, a rank up at a time.
+    fn raise(&mut self, tick: u32) {
+        let mut living: u32 = 0
+        for group in .groups.as_slice() {
+            if group.rank == 0 { living += group.alive }
+        }
+        let mut g: usize = 0
+        while g < .groups.len {
+            let (rank, within, alive, form) = (.groups[g].rank, .groups[g].within, .groups[g].alive, .groups[g].form)
+            g += 1
+            continue if rank == 0
+                || rank == SPECIES
+                || (alive as f32) < living as f32 * PART[rank - 1]
+                || alive < ENOUGH
+            continue if form.unlike(&.groups[within as usize].form) <= ALIKE[rank - 1]
+            let me = .groups.len as u32
+            let mut random = Random::new(me, .seed, tick)
+            let genus = "{.groups[g - 1].genus}"
+            let name = match rank - 1 {
+                3 => round_genus(3, "{genus}")
+                4 => round_genus(4, "{genus}")
+                _ => group_name(rank - 1, &form, &mut random, (name) => .taken(name))
+            }
+            let above = if rank == 1 { me } else { .groups[within as usize].within }
+            let (from, began) = (.groups[g - 1].from, .groups[g - 1].began)
+            .groups[within as usize].alive -= alive
+            .groups[g - 1].within = me
+            .groups.push(
+                Group {
+                    rank: rank - 1
+                    name
+                    genus
+                    within: above
+                    from
+                    form
+                    began
+                    alive
+                    most: 0
+                    counted_from: 0
+                    counts: List::empty()
+                }
+            )
+        }
+    }
+
+    fn taken(&self, name: &string) -> bool {
+        for group in .groups.as_slice() {
+            if group.name == *name { return true }
+        }
+        false
+    }
+
+    /// The groups the species or other group `g` is in, from its kingdom down to itself, and itself again below that.
+    pub fn ranks_of(&self, g: u32) -> [u32; 7] {
+        let mut all = [g; 7]
+        let mut at = g
+        loop {
+            let rank = .groups[at as usize].rank
+            all[rank] = at
+            if rank == 0 { return all }
+            at = .groups[at as usize].within
+        }
+    }
+
+    /// The group of the rank of `g` that `g` came from.
+    pub fn came_from(&self, g: u32) -> u32? {
+        let group = &.groups[g as usize]
+        if group.from == NOTHING_BEFORE { return none }
+        .ranks_of(group.from)[group.rank]
+    }
+
+    /// The species of the creature in `slot`, one born since the last count being of its ancestor's.
+    pub fn species_of(&self, c: &Creature, slot: u32, tick: u32) -> u32 {
+        let at = if tick == .tick { slot } else { c.ancestor }
+        let node = .here[at as usize].max(1) - 1
+        .nodes[node as usize].species
+    }
+
+    /// The slots that held one of the group `g` at the last count, at most `most` of them.
+    pub fn some_of(&self, g: u32, most: usize) -> List<u32> {
+        let rank = .groups[g as usize].rank
+        let mut slots: List<u32> = List::empty()
+        for at, slot in .here.as_slice() {
+            break if slots.len >= most
+            continue if at == 0
+            if .ranks_of(.nodes[(at - 1) as usize].species)[rank] == g { slots.push(slot as u32) }
+        }
+        slots
+    }
+
+    /// How many groups of `rank` are alive, and how many there have been.
+    pub fn how_many(&self, rank: usize) -> (u32, u32) {
+        let mut alive: u32 = 0
+        let mut ever: u32 = 0
+        for group in .groups.as_slice() {
+            if group.rank == rank {
+                ever += 1
+                if group.alive > 0 { alive += 1 }
+            }
+        }
+        (alive, ever)
+    }
+
+    /// How many ancestors are kept.
+    pub fn remembered(&self) -> usize = .nodes.len
+
+    /// The living groups, each under what it's in, down to `deepest`.
+    pub fn outline(&self, deepest: usize) -> string {
+        let mut text = ""
+        for _, g in .groups.as_slice() {
+            if .groups[g].rank == 0 && .groups[g].alive > 0 { text = "{text}{.outline_of(g as u32, deepest)}" }
+        }
+        text
+    }
+
+    fn outline_of(&self, g: u32, deepest: usize) -> string {
+        let group = &.groups[g as usize]
+        let mut text = ""
+        for _ in 0..(group.rank) { text = "{text}  " }
+        text = "{text}{RANK_NAMES[group.rank]} {group.name}: {group.alive} of at most {group.most}, since tick {group.began}, first {group.form.words()}\n"
+        if group.rank >= deepest { return text }
+        for below, i in .groups.as_slice() {
+            if below.within == g && below.rank == group.rank + 1 && below.alive > 0 {
+                text = "{text}{.outline_of(i as u32, deepest)}"
+            }
+        }
+        text
+    }
+}

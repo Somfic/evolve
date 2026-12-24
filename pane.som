@@ -1,0 +1,600 @@
+@draft file
+//! What is said over the picture: how the world is, what each part is, and, beside a creature that is followed, what it is and
+//! does. All of that is read off the creature as it is.
+use som::gpu
+use som::mem
+use cui
+use sdl
+use wgpu
+
+/// One creature, copied off the GPU.
+@Copy
+pub struct Portrait {
+    pub creature: Creature
+    pub traits: Traits
+    pub act: Act
+    pub genome: Genome
+}
+
+pub @const NO_PORTRAIT: Portrait = Portrait {
+    creature: NOBODY
+    traits: Traits {
+        leaf: 0.0
+        absorber: 0.0
+        mouth: 0.0
+        armour: 0.0
+        muscle: 0.0
+        eye: 0.0
+        area: 0.0
+        weight: 0.0
+        upkeep: 0.0
+        reach: 0.0
+        drag: vec2(0.0, 0.0)
+        spin_drag: 0.0
+        push_left: vec2(0.0, 0.0)
+        push_right: vec2(0.0, 0.0)
+        turn_left: 0.0
+        turn_right: 0.0
+    }
+    act: STILL
+    genome: Genome { segments: [NOTHING; 16], wires: [0.0; 112] }
+}
+
+impl Portrait {
+    /// The creature in `slot` as it is now, waiting for the GPU.
+    pub fn of(gpu: &mut wgpu::Gpu, life: &Life, room: &mut gpu::Buffer<Portrait>, slot: u32) -> Portrait {
+        let (creatures, traits, acts, genomes) = (life.creatures, life.traits, life.acts, life.genomes)
+        gpu.fill(room, (_i) => {
+            let i = slot as usize
+            Portrait {
+                creature: creatures.clamped(i)
+                traits: traits.clamped(i)
+                act: acts.clamped(i)
+                genome: genomes.clamped(i)
+            }
+        })
+        let mut read = [NO_PORTRAIT]
+        gpu.read(&*room, &mut read)
+        read[0]
+    }
+
+    /// The parts of its diet from light, the dead and the living, together 1.
+    pub fn diet(&self) -> Vec3 {
+        let all = .creature.diet.x + .creature.diet.y + .creature.diet.z
+        if all <= 0.0 { vec3(0.0) } else { .creature.diet / all }
+    }
+
+    prop swims: bool = .traits.muscle > 0.0
+
+    /// What to call it, by what it lives on.
+    pub fn name(&self) -> string {
+        let diet = .diet()
+        if diet.x > 0.75 { return if .swims { "Swimming plant" } else { "Plant" } }
+        if diet.y > 0.75 { return if .swims { "Swimming scavenger" } else { "Scavenger" } }
+        if diet.z > 0.75 { return if .swims { "Swimming predator" } else { "Drifting biter" } }
+        "Mixed feeder"
+    }
+
+    /// How it lives.
+    pub fn story(&self) -> string {
+        let diet = .diet()
+        let food = if diet.x > 0.75 {
+            "It makes its own food from light, and builds its body from nutrients in the water."
+        } else if diet.y > 0.75 {
+            "It lives on dead matter drifting in the water, and gives the nutrients in it back."
+        } else if diet.z > 0.75 { "It lives by biting pieces out of other creatures." } else {
+            "It lives on more than one kind of food."
+        }
+        let way = if !.swims { "It has no muscles, so it goes where the current takes it." } else if .traits.eye > 0.0 {
+            "It swims, and has eyes that can tell its brain what is near."
+        } else { "It swims, but blind: it has no eyes." }
+        let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
+        "{food} {way}{guard}"
+    }
+
+    /// What it's doing this moment.
+    pub fn doing(&self) -> string {
+        if .creature.hurt > 0.0 { return "Being bitten!" }
+        if .act.target != 0 { return "Biting another creature" }
+        let size = grown(.creature, .traits)
+        if .swims && .act.left + .act.right > 0.1 {
+            return if (.act.left - .act.right).abs() > 0.3 { "Swimming, and turning" } else { "Swimming" }
+        }
+        if size < 0.95 { return "Drifting, still growing up" }
+        if .creature.matter as f32 > .traits.weight * DENSITY * 1.8 { "Nearly ready to split in two" } else {
+            "Drifting"
+        }
+    }
+}
+
+/// A part's name, and what it does.
+fn about_part(kind: u32) -> (string, string) = match kind {
+    1 => ("Leaf", "Makes energy from light")
+    2 => ("Absorber", "Soaks up dead matter")
+    3 => ("Mouth", "Bites what it touches")
+    4 => ("Armour", "Makes it harder to bite")
+    5 => ("Muscle", "Pushes it through the water")
+    _ => ("Eye", "Sees what is in front of it")
+}
+
+/// One of each kind of part, by itself, and a picture of each: the legend's.
+pub struct Specimens {
+    seen: Seen
+    pictures: List<gpu::Texture>
+    handles: List<usize>
+}
+
+@const PICTURE: i32 = 96
+
+impl Specimens {
+    pub fn new(gpu: &mut wgpu::Gpu, ui: &mut cui::Ui, life: &Life) -> Specimens {
+        let mut creatures: List<Creature> = List::empty()
+        let mut traits: List<Traits> = List::empty()
+        let mut parts: List<Part> = List::empty()
+        let mut acts: List<Act> = List::empty()
+        for kind in 1..7 {
+            let mut genome = Genome::luca()
+            let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else { (1.3, 1.5) }
+            genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
+            let shape = genome.grown()
+            for part in shape.parts { parts.push(part) }
+            traits.push(shape.traits(0.0))
+            creatures.push(Creature { matter: 4000000000, ..NOBODY })
+            acts.push(Act { target: 1, left: 0.6, right: 0.6, ..STILL })
+        }
+        let mut seen = Seen::of(life, 0.0, 0)
+        seen.creatures = gpu.upload(creatures.as_slice())
+        seen.traits = gpu.upload(traits.as_slice())
+        seen.parts = gpu.upload(parts.as_slice())
+        seen.acts = gpu.upload(acts.as_slice())
+        let mut pictures: List<gpu::Texture> = List::empty()
+        let mut handles: List<usize> = List::empty()
+        for _ in 0..6 {
+            let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
+            handles.push(ui.image_of(picture))
+            pictures.push(picture)
+        }
+        Specimens { seen, pictures, handles }
+    }
+
+    /// Draws them all as they are at `time`: they move.
+    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, time: f32) {
+        let mut seen = .seen
+        seen.tick = (time * 60.0) as u32
+        for picture, i in &mut .pictures {
+            gpu.fill(picture, (p) => {
+                let pixel = 2.9 / PICTURE as f32
+                let way = (p as Vec2 - vec2(PICTURE as f32 * 0.5)) * pixel
+                let body = seen.traits.clamped(i)
+                let c = seen.creatures.clamped(i)
+                rgba(creature_look(&seen, i, c, body, way, pixel, vec3(0.035, 0.055, 0.085)) as Color, 1.0)
+            })
+        }
+    }
+}
+
+mod fn fixed(points: f32) -> CuiSize = CuiSize { kind: CuiSizeKind::Fixed, value: points }
+mod fn filling() -> CuiSize = CuiSize { kind: CuiSizeKind::Grow, value: 1.0 }
+
+mod fn painted(r: f32, g: f32, b: f32, a: f32) -> CuiColor {
+    let byte = (c: f32) => (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    CuiColor { r: byte(r), g: byte(g), b: byte(b), a: byte(a) }
+}
+
+mod @const FAINT: CuiColor = CuiColor { r: 150, g: 168, b: 186, a: 255 }
+mod @const PLAIN: CuiColor = CuiColor { r: 232, g: 240, b: 248, a: 255 }
+
+mod type Ctx = cui::Ui::ctx
+
+mod fn say(ctx: Ctx, text: string, size: f32, color: CuiColor, medium: bool = false) {
+    let mut opts: CuiTextOpts = zeroed()
+    opts.size = size
+    opts.color = color
+    opts.font = if medium { 1 } else { 0 }
+    cui_text_ex(ctx, text.c_str, &opts)
+}
+
+/// A title with a small mark, that says `tip` when it's pointed at.
+mod fn titled(ctx: Ctx, text: string, size: f32, color: CuiColor, tip: string) {
+    let font = if size > 14.0 { 1 } else { 0 }
+    let wide = cui_measure_text(ctx, font, size, text.c_str, -1).width.ceil() + 24.0
+    let high = (size * 1.45).ceil()
+    let mut both: CuiBox = zeroed()
+    both.dir = CuiDir::Stack
+    both.width = fixed(wide)
+    both.height = fixed(high)
+    cui_box_begin(ctx, &both)
+    row(ctx, 6.0)
+    say(ctx, text, size, color, font == 1)
+    cui_icon(ctx, CUI_ICON_INFO, 12.0, FAINT)
+    cui_box_end(ctx)
+    cui_canvas(ctx, text.c_str, fixed(wide), fixed(high), unpainted, mem::null(), 0)
+    cui_tooltip(ctx, tip.c_str)
+    cui_box_end(ctx)
+}
+
+/// Starts a panel `width` wide, as tall as it needs but at most `tallest`: `cui_box_end` ends it. Where it was last frame.
+mod fn panel(ctx: Ctx, id: cstr, width: f32, tallest: f32) -> CuiRect {
+    let mut look: CuiBox = zeroed()
+    look.id = id
+    look.width = fixed(width)
+    look.pad = 16.0
+    look.gap = 8.0
+    look.radius = 12.0
+    look.bg = painted(0.035, 0.055, 0.085, 0.92)
+    look.border = 1.0
+    look.border_color = painted(1.0, 1.0, 1.0, 0.10)
+    look.max_height = tallest
+    look.scroll_y = true
+    cui_get_rect(ctx, cui_column_begin(ctx, &look))
+}
+
+mod fn row(ctx: Ctx, gap: f32) {
+    let mut line: CuiBox = zeroed()
+    line.gap = gap
+    line.width = filling()
+    cui_row_begin(ctx, &line)
+}
+
+/// A name, a bar as full as `part`, and how much that is.
+fn bar(ctx: Ctx, name: string, part: f32, colour: Vec3) {
+    let part = part.clamp(0.0, 1.0)
+    row(ctx, 10.0)
+    let mut label: CuiBox = zeroed()
+    label.width = fixed(92.0)
+    cui_box_begin(ctx, &label)
+    say(ctx, name, 13.0, PLAIN)
+    cui_box_end(ctx)
+    let mut track: CuiBox = zeroed()
+    track.width = fixed(130.0)
+    track.height = fixed(8.0)
+    track.radius = 4.0
+    track.bg = painted(1.0, 1.0, 1.0, 0.12)
+    cui_box_begin(ctx, &track)
+    if part > 0.005 {
+        let mut fill: CuiBox = zeroed()
+        fill.width = fixed((130.0 * part).max(4.0))
+        fill.height = fixed(8.0)
+        fill.radius = 4.0
+        fill.bg = painted(colour.x, colour.y, colour.z, 1.0)
+        let mut line: CuiBox = zeroed()
+        cui_row_begin(ctx, &line)
+        cui_box_begin(ctx, &fill)
+        cui_box_end(ctx)
+        cui_box_end(ctx)
+    }
+    cui_box_end(ctx)
+    say(ctx, "{(part * 100.0).round()}%", 13.0, FAINT)
+    cui_box_end(ctx)
+}
+
+/// A part's picture, with what it's called and does.
+fn part_line(ctx: Ctx, picture: usize, name: string, does: string) {
+    row(ctx, 12.0)
+    let mut size: CuiImageOpts = zeroed()
+    size.width = fixed(44.0)
+    size.height = fixed(44.0)
+    size.radius = 8.0
+    cui_image_ex(ctx, picture, &size)
+    let mut words: CuiBox = zeroed()
+    words.gap = 1.0
+    cui_column_begin(ctx, &words)
+    say(ctx, name, 14.0, PLAIN, true)
+    say(ctx, does, 12.0, FAINT)
+    cui_box_end(ctx)
+    cui_box_end(ctx)
+}
+
+/// What the panels show.
+pub struct Panels {
+    pub tick: u32
+    pub seed: u32
+    pub pace: string
+    pub fps: i32
+    pub census: Census
+    pub legend: bool
+    /// Its slot.
+    pub slot: u32
+    pub followed: Portrait?
+    /// What was last done, like saving the world.
+    pub note: string
+}
+
+/// Where the panels are, and what was asked of them.
+pub struct Answer {
+    pub covered: [CuiRect; 3]
+    /// The legend is to be opened, or closed.
+    pub legend_turned: bool
+    /// The family tree is to be opened, or closed.
+    pub tree_turned: bool
+    /// A group to be shown one of.
+    pub picked: u32?
+    /// The creature that's followed is to be written to files.
+    pub export: bool
+}
+
+impl Answer {
+    pub fn none_yet() -> Answer = Answer {
+        covered: zeroed()
+        legend_turned: false
+        tree_turned: false
+        picked: none
+        export: false
+    }
+
+    /// Whether `at` is on a panel.
+    pub fn covers(&self, at: Vec2) -> bool {
+        for r in &.covered {
+            if at.x >= r.x && at.x < r.x + r.w && at.y >= r.y && at.y < r.y + r.h { return true }
+        }
+        false
+    }
+}
+
+/// All the panels, in a window `wide` by `tall`: the world top left, the legend bottom left, who's followed on the right. The family
+/// tree takes all of it.
+pub fn panels(
+    ui: &cui::Ui
+    specimens: &Specimens
+    shown: &Panels
+    tree: &Taxonomy
+    view: &mut TreeView
+    wide: f32
+    tall: f32
+) -> Answer {
+    let ctx = ui.ctx
+    let mut answer = Answer::none_yet()
+    if view.open {
+        let mut page: CuiBox = zeroed()
+        page.pad = 12.0
+        cui_row_begin(ctx, &page)
+        let (at, said) = view.panel(ui, tree, wide, tall)
+        cui_box_end(ctx)
+        answer.covered[0] = at
+        answer.tree_turned = said.closed
+        answer.picked = said.picked
+        return answer
+    }
+    let room = (tall - 24.0).max(100.0)
+    let mut page: CuiBox = zeroed()
+    page.pad = 12.0
+    page.width = filling()
+    page.align = CuiAlign::Start
+    cui_row_begin(ctx, &page)
+    let mut left: CuiBox = zeroed()
+    left.height = fixed(room)
+    left.align = CuiAlign::Start
+    cui_column_begin(ctx, &left)
+    let (at, open_tree) = world(ctx, shown, tree, room)
+    answer.covered[0] = at
+    answer.tree_turned = open_tree
+    cui_spacer(ctx)
+    if shown.legend {
+        let (at, closed) = legend(ctx, specimens, (room - answer.covered[0].h - 12.0).max(120.0))
+        answer.covered[1] = at
+        answer.legend_turned = closed
+    } else {
+        let mut open: CuiButtonOpts = zeroed()
+        open.icon = CUI_ICON_INFO
+        answer.legend_turned = cui_button_ex(ctx, "Body parts", &open)
+        answer.covered[1] = cui_last_rect(ctx)
+    }
+    cui_box_end(ctx)
+    cui_spacer(ctx)
+    if shown.followed {
+        let (at, export) = creature(ctx, &shown.followed, shown, tree, room)
+        answer.covered[2] = at
+        answer.export = export
+    }
+    cui_box_end(ctx)
+    answer
+}
+
+fn world(ctx: Ctx, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, bool) {
+    let census = shown.census
+    let all = census.alive.max(1) as f32
+    let at = panel(ctx, "world", 310.0, tallest)
+    say(ctx, "{census.alive} creatures", 20.0, PLAIN, true)
+    say(ctx, "Tick {shown.tick}, up to {census.generation} generations", 13.0, FAINT)
+    say(ctx, "Speed {shown.pace}, {shown.fps} fps, world {shown.seed}", 13.0, FAINT)
+    cui_gap(ctx, 4.0)
+    say(ctx, "What they live on", 13.0, FAINT)
+    bar(ctx, "Light", census.by_light as f32 / all, colour_of(LEAF))
+    bar(ctx, "The dead", census.by_dead as f32 / all, colour_of(ABSORBER))
+    bar(ctx, "The living", census.by_living as f32 / all, colour_of(MOUTH))
+    cui_gap(ctx, 4.0)
+    let (species, _) = tree.how_many(SPECIES)
+    let (kingdoms, _) = tree.how_many(0)
+    say(ctx, "{species} species, in {kingdoms} {if kingdoms == 1 { "kingdom" } else { "kingdoms" }}", 13.0, FAINT)
+    let mut look: CuiButtonOpts = zeroed()
+    look.icon = CUI_ICON_GIT_BRANCH
+    look.tooltip = "T"
+    let open = cui_button_ex(ctx, "Family tree", &look)
+    if shown.note.len > 0 && shown.followed == none { say(ctx, shown.note, 12.0, FAINT) }
+    cui_box_end(ctx)
+    (at, open)
+}
+
+/// A cross to close a panel with.
+mod fn cross(ctx: Ctx, tip: cstr) -> bool {
+    let mut look: CuiButtonOpts = zeroed()
+    look.variant = CuiButtonVariant::Ghost
+    look.size = CuiControlSize::Sm
+    look.tooltip = tip
+    cui_icon_button_ex(ctx, CUI_ICON_X, &look)
+}
+
+/// The legend: where it is, and whether its cross was clicked.
+fn legend(ctx: Ctx, specimens: &Specimens, tallest: f32) -> (CuiRect, bool) {
+    let at = panel(ctx, "legend", 310.0, tallest)
+    row(ctx, 8.0)
+    titled(
+        ctx
+        "Body parts"
+        16.0
+        PLAIN
+        "Every creature is made of these. One that flushes red is being bitten. Brown water is rich in dead matter, bright blue is well lit."
+    )
+    cui_spacer(ctx)
+    let closed = cross(ctx, "Close (L)")
+    cui_box_end(ctx)
+    for picture, i in &specimens.handles {
+        let (one, does) = about_part(i as u32 + 1)
+        part_line(ctx, picture, one, does)
+    }
+    titled(
+        ctx
+        "Controls"
+        13.0
+        FAINT
+        "Click a creature to follow it. Drag to move, scroll to zoom. 1 to 4 set the speed, 1 is slow motion. Space pauses, R starts a new world, S saves this one, T shows the family tree, L hides this."
+    )
+    cui_box_end(ctx)
+    (at, closed)
+}
+
+fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, bool) {
+    let tick = shown.tick
+    let species = tree.species_of(&p.creature, shown.slot, tick)
+    let kin = &tree.groups.as_slice()[species as usize]
+    let at = panel(ctx, "creature", 330.0, tallest)
+    say(ctx, kin.name, 20.0, painted(1.0, 0.93, 0.68, 1.0), true)
+    say(ctx, "{p.name()}, one of {kin.alive} of its species", 13.0, FAINT)
+    let mut look: CuiButtonOpts = zeroed()
+    look.icon = CUI_ICON_DOWNLOAD
+    look.size = CuiControlSize::Sm
+    look.tooltip = "A picture, and its genome as JSON"
+    let export = cui_button_ex(ctx, "Export", &look)
+    if shown.note.len > 0 { say(ctx, shown.note, 12.0, FAINT) }
+    say(ctx, p.story(), 14.0, PLAIN)
+    cui_separator(ctx)
+    say(ctx, "Right now", 13.0, FAINT)
+    say(ctx, p.doing(), 15.0, PLAIN, true)
+    cui_separator(ctx)
+    let diet = p.diet()
+    say(ctx, "What it lives on", 13.0, FAINT)
+    bar(ctx, "Light", diet.x, colour_of(LEAF))
+    bar(ctx, "The dead", diet.y, colour_of(ABSORBER))
+    bar(ctx, "The living", diet.z, colour_of(MOUTH))
+    cui_separator(ctx)
+    say(ctx, "How it's doing", 13.0, FAINT)
+    let size = grown(p.creature, p.traits)
+    bar(ctx, "Energy", p.creature.energy as f32 / (p.traits.area * size * 8192.0).max(1.0), vec3(0.95, 0.85, 0.35))
+    bar(ctx, "Grown", size, vec3(0.45, 0.70, 0.95))
+    cui_separator(ctx)
+    genome(ctx, &p.genome)
+    cui_separator(ctx)
+    family(ctx, tree, species)
+    cui_separator(ctx)
+    say(ctx, "{tick - p.creature.born} ticks old, {p.creature.generation} generations from the first cell", 12.0, FAINT)
+    cui_box_end(ctx)
+    (at, export)
+}
+
+/// The groups it's in, and which it came from.
+fn family(ctx: Ctx, tree: &Taxonomy, species: u32) {
+    // Who it came from, a few back.
+    let mut text = ""
+    let mut at = tree.came_from(species)
+    for _ in 0..4 {
+        let g = at else break
+        text = "{text}{if text.len == 0 { "Came from the " } else { ", and that from the " }}{small("{tree.groups.as_slice()[g as usize].name}")}"
+        at = tree.came_from(g)
+    }
+    titled(ctx, "Its family", 13.0, FAINT, if text.len > 0 { "{text}." } else { "Of the first cell's own species." })
+    let ranks = tree.ranks_of(species)
+    for g, rank in ranks {
+        break if rank == SPECIES
+        row(ctx, 10.0)
+        let mut label: CuiBox = zeroed()
+        label.width = fixed(64.0)
+        cui_box_begin(ctx, &label)
+        say(ctx, RANK_NAMES[rank], 12.0, FAINT)
+        cui_box_end(ctx)
+        say(ctx, tree.groups.as_slice()[g as usize].name, 13.0, PLAIN)
+        cui_box_end(ctx)
+    }
+}
+
+/// Its genome: a block for each gene of the body, and a square for each wire of the brain.
+fn genome(ctx: Ctx, genome: &Genome) {
+    titled(
+        ctx
+        "Its genome"
+        13.0
+        FAINT
+        "The blocks are genes for its parts, longer for a longer part. The squares are its brain: green urges on, red holds back. Point at any of them."
+    )
+    let mut genes: CuiBox = zeroed()
+    genes.gap = 4.0
+    genes.wrap = true
+    genes.width = filling()
+    cui_row_begin(ctx, &genes)
+    for s, i in genome.segments {
+        break if s.kind == EMPTY
+        let c = colour_of(s.kind)
+        let twice = s.mirror != 0
+        let (called, does) = about_part(s.kind)
+        let from = if i == 0 { "The first gene, which the rest grow from." } else {
+            "Grows from gene {s.parent + 1}{if twice { ", on both sides" } else { "" }}."
+        }
+        let tip = "{called}: {small(does)}. {from}"
+        let wide = 10.0 + s.length * 14.0
+        let mut gene: CuiBox = zeroed()
+        gene.gap = 2.0
+        cui_column_begin(ctx, &gene)
+        for half in 0..(if twice { 2 } else { 1 }) {
+            hinted(
+                ctx
+                (i * 2 + half) as i32
+                wide
+                if twice { 11.0 } else { 24.0 }
+                4.0
+                painted(c.x, c.y, c.z, 1.0)
+                tip
+            )
+        }
+        cui_box_end(ctx)
+    }
+    cui_box_end(ctx)
+    // What each decides, over all that it hears.
+    for to in 0..(DECISIONS + MEMORY) {
+        row(ctx, 2.0)
+        let mut label: CuiBox = zeroed()
+        label.width = fixed(64.0)
+        cui_box_begin(ctx, &label)
+        say(ctx, capital(decided(to)), 11.0, FAINT)
+        cui_box_end(ctx)
+        for from in 0..(SENSES + MEMORY) {
+            let wire = wire_of(genome, from, to)
+            let strength = (wire.abs() / 2.0).min(1.0)
+            let colour = if strength < 0.02 { painted(1.0, 1.0, 1.0, 0.06) } else if wire > 0.0 {
+                painted(0.35, 0.85, 0.55, 0.15 + 0.85 * strength)
+            } else { painted(0.95, 0.35, 0.35, 0.15 + 0.85 * strength) }
+            let much = if strength > 0.5 { "strongly " } else if strength < 0.15 { "slightly " } else { "" }
+            let tip = if strength < 0.02 { "{capital(heard(from))}: no effect on \"{decided(to)}\"" } else {
+                "{capital(heard(from))}: {much}{if wire > 0.0 { "urges on" } else { "holds back" }} \"{decided(to)}\""
+            }
+            hinted(ctx, (100 + to * 16 + from) as i32, 11.0, 11.0, 2.0, colour, tip)
+        }
+        cui_box_end(ctx)
+    }
+}
+
+/// What a canvas needs that is only there to be pointed at.
+mod fn unpainted(_ctx: CuiCtx, _at: CuiRect, _user: *) {}
+
+/// A block of a colour that says `tip` when it's pointed at. `id` is its own among those of the panel.
+fn hinted(ctx: Ctx, id: i32, wide: f32, high: f32, radius: f32, colour: CuiColor, tip: string) {
+    let mut block: CuiBox = zeroed()
+    block.width = fixed(wide)
+    block.height = fixed(high)
+    block.radius = radius
+    block.bg = colour
+    cui_push_id_int(ctx, id)
+    cui_box_begin(ctx, &block)
+    cui_canvas(ctx, "hint", fixed(wide), fixed(high), unpainted, mem::null(), 0)
+    cui_tooltip(ctx, tip.c_str)
+    cui_box_end(ctx)
+    cui_pop_id(ctx)
+}

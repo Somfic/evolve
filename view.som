@@ -1,0 +1,311 @@
+//! The sea seen from above, and the window on it. `creature.som` draws the creatures, `pane.som` explains one.
+use som::gpu
+use som::io
+use cui
+use sdl
+use wgpu
+
+/// What a picture is made from. `behind` is how much of the last tick's move is still to be shown, 0 to 1.
+@Copy
+pub struct Seen {
+    pub creatures: gpu::Buffer<Creature>
+    pub traits: gpu::Buffer<Traits>
+    pub parts: gpu::Buffer<Part>
+    pub acts: gpu::Buffer<Act>
+    pub first: gpu::Buffer<u32>
+    pub after: gpu::Buffer<u32>
+    pub nutrient: gpu::Buffer<u32>
+    pub detritus: gpu::Buffer<u32>
+    pub tick: u32
+    pub behind: f32
+    /// The creature being followed, and 1; 0 for none.
+    pub followed: u32
+}
+
+impl Seen {
+    pub fn of(life: &Life, behind: f32, followed: u32) -> Seen = Seen {
+        creatures: life.creatures
+        traits: life.traits
+        parts: life.parts
+        acts: life.acts
+        first: life.where_.first.plain()
+        after: life.where_.after.plain()
+        nutrient: life.water.nutrient.plain()
+        detritus: life.water.detritus.plain()
+        tick: life.tick
+        behind
+        followed
+    }
+}
+
+/// How much of `what` there is at `pos`, blended between the cells round it, 0 to 1.
+fn amount(what: &gpu::Buffer<u32>, pos: Vec2) -> f32 {
+    let at = pos / CELL - vec2(0.5)
+    let low = vec2(at.x.floor(), at.y.floor())
+    let part = at - low
+    let mut sum = 0.0
+    for dy in 0..2 {
+        for dx in 0..2 {
+            let corner = low + vec2(dx as f32, dy as f32)
+            let much = (what.clamped(cell_of(wrapped((corner + vec2(0.5)) * CELL))) as f32 / 6000.0).min(1.0)
+            let x = if dx == 0 { 1.0 - part.x } else { part.x }
+            let y = if dy == 0 { 1.0 - part.y } else { part.y }
+            sum += much * x * y
+        }
+    }
+    sum
+}
+
+/// The colour at `at` in the sea, a pixel being `pixel` wide there.
+pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
+    let pos = wrapped(at)
+    let light = light_at(pos, seen.tick)
+    let mut colour = vec3(0.01, 0.03, 0.07)
+        + vec3(0.02, 0.09, 0.13) * light
+        + vec3(0.12, 0.07, 0.03) * amount(&seen.detritus, pos)
+        + vec3(0.0, 0.03, 0.06) * amount(&seen.nutrient, pos)
+    for dy in 0..3 {
+        for dx in 0..3 {
+            let mut next = seen.first.clamped(square(pos, dx - 1, dy - 1))
+            let mut steps = 0
+            while next != 0 && steps < 512 {
+                let i = (next - 1) as usize
+                next = seen.after.clamped(i)
+                steps += 1
+                let c = seen.creatures.clamped(i)
+                let way = way_to(c.pos - c.moved * seen.behind, pos)
+                continue if way.length > REACH + pixel
+                let body = seen.traits.clamped(i)
+                let reach = body.reach * scale_of(c, body)
+                continue if way.length > reach * 1.2 + pixel * 1.5 + 0.4
+                let drawn = creature_look(seen, i, c, body, way, pixel, colour)
+                colour = drawn
+                if seen.followed == i as u32 + 1 {
+                    let ring = (way.length - reach - 0.3).abs()
+                    colour = colour.mix(vec3(1.0, 1.0, 0.7), 0.5 * (1.0 - ring.smoothstep(pixel * 0.5, pixel * 1.5)))
+                }
+            }
+        }
+    }
+    colour
+}
+
+/// Saves the part of the sea `across` wide round `middle`.
+pub fn save(gpu: &mut wgpu::Gpu, life: &Life, middle: Vec2, across: f32, path: string) {
+    let side: usize = 1024
+    let seen = Seen::of(life, 0.0, 0)
+    let pixel = across / side as f32
+    let mut picture: gpu::Image<Vec4> = gpu.image(side, side)
+    gpu.fill(&mut picture, (p) => vec4(look(&seen, middle + (p as Vec2 - vec2(512.0)) * pixel, pixel), 1.0))
+    picture.save_png(gpu, path) else e => println("couldn't save {path}: {e}")
+}
+
+/// Which part of the sea the window shows: `across` wide, round `middle`.
+@Copy
+pub struct Camera {
+    pub middle: Vec2
+    pub across: f32
+}
+
+impl Camera {
+    pub fn whole() -> Camera = Camera { middle: vec2(SIZE * 0.5), across: SIZE }
+
+    /// How wide a pixel is in the sea, in a window `size` pixels big.
+    pub fn pixel(&self, size: Vec2) -> f32 = .across / size.x.max(1.0)
+
+    /// Where in the sea `mouse` is, a `uv`.
+    pub fn under(&self, size: Vec2, mouse: Vec2) -> Vec2 = wrapped(.middle + (mouse - vec2(0.5)) * size * .pixel(size))
+
+    /// After the wheel turned by `wheel` with the mouse at `mouse` (a `uv`), and dragging it by `dragged` pixels. The
+    /// window has no size for a frame while it's being resized, and there's nothing to move by then.
+    pub fn moved(self, size: Vec2, mouse: Vec2, wheel: f32, dragged: Vec2) -> Camera {
+        if size.x < 1.0 || size.y < 1.0 { return self }
+        let across = (.across * (-wheel * 0.15).exp()).clamp(16.0, SIZE)
+        // What's under the mouse stays there.
+        let from_middle = (mouse - vec2(0.5)) * vec2(1.0, size.y / size.x)
+        let after = Camera { middle: .middle + from_middle * (.across - across), across }
+        Camera { middle: wrapped(after.middle - dragged * after.pixel(size)), across }
+    }
+}
+
+/// The creature nearest `at`, within `reach` of it: its slot.
+fn nearest(gpu: &mut wgpu::Gpu, life: &Life, at: Vec2, reach: f32, best: gpu::Atomic<u32>) -> u32? {
+    let creatures = life.creatures
+    // The nearest distance, then the first slot that far.
+    gpu.each(2, (i) => { if i < best.len { best.set(i, 4000000000) } })
+    for turn in 0..2 {
+        let second = turn == 1
+        gpu.each(SLOTS, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter > 0 && best.len >= 2 {
+                let far = way_to(at, c.pos).length
+                if far < reach {
+                    let key = (far * 65536.0) as u32
+                    if !second { best.min(0, key) } else if best.get(0) == key { best.min(1, i as u32) }
+                }
+            }
+        })
+    }
+    let mut found = [0 as u32; 2]
+    gpu.read(&best.plain(), &mut found)
+    if found[1] < SLOTS as u32 { found[1] } else { none }
+}
+
+/// The window. The wheel zooms and dragging moves; a click follows a creature, and one on the water lets it go. 1 to 4
+/// go from slow motion to as fast as can be seen, Up and Down between them, Space pauses, R starts another world.
+pub fn watch() {
+    let mut window = sdl::Window::open("evolve", 1280, 800)
+    let mut gpu = wgpu::Gpu::open(&window)
+    let mut ui = cui::Ui::themed(&mut window, CuiThemeMode::Dark)
+    // The files of the font, which `just run` finds by name; without them it is cui's own.
+    let regular: string? = io::get_env("EVOLVE_FONT_REGULAR")
+    if regular { ui.font(0, regular.c_str) }
+    let medium: string? = io::get_env("EVOLVE_FONT_MEDIUM")
+    if medium {
+        ui.font(1, medium.c_str)
+        ui.font(2, medium.c_str)
+    }
+    let (mut life, mut tree) = first_world(&mut gpu)
+    let mut seed = life.seed
+    let mut specimens = Specimens::new(&mut gpu, &mut ui, &life)
+    let mut view = TreeView::new(&mut gpu, &mut ui)
+    let mut note = ""
+    let mut legend = true
+    let mut camera = Camera::whole()
+    // Ticks a frame, and how much of the next one has gone by.
+    let mut speed: f32 = 1.0
+    let mut gone: f32 = 0.0
+    let mut paused = false
+    let mut census = life.census(&mut gpu)
+    let mut counted = window.time()
+    // Who's followed, by slot and birth, and it as it was last seen.
+    let best: gpu::Atomic<u32> = gpu.atomics(2)
+    let mut one: gpu::Buffer<Portrait> = gpu.buffer(1)
+    let mut followed: u32? = none
+    let mut last = NO_PORTRAIT
+    let mut held = false
+    // The panels as they last were, and whether the button went down on one.
+    let mut answer = Answer::none_yet()
+    let mut on_panels = false
+    let mut dragged_by: f32 = 0.0
+    while window.frame() {
+        gpu.frame(&window)
+        if window.pressed(sdl::Key::Space) { paused = !paused }
+        if window.pressed(sdl::Key::Escape) { break }
+        if window.pressed(sdl::Key::L) { legend = !legend }
+        if window.pressed(sdl::Key::T) { view.open = !view.open }
+        if window.pressed(sdl::Key::S) {
+            let path = "seed{seed}-tick{life.tick}.world"
+            note = "Saved as {path}"
+            save_world(&mut gpu, &life, &tree, "{path}") else e => { note = "{e}" }
+        }
+        if window.pressed(sdl::Key::One) { speed = 0.1 }
+        if window.pressed(sdl::Key::Two) { speed = 1.0 }
+        if window.pressed(sdl::Key::Three) { speed = 8.0 }
+        if window.pressed(sdl::Key::Four) { speed = 48.0 }
+        if window.pressed(sdl::Key::Up) { speed = (speed * 2.0).min(128.0) }
+        if window.pressed(sdl::Key::Down) { speed = (speed * 0.5).max(0.025) }
+        if window.pressed(sdl::Key::R) {
+            seed += 1
+            life = Life::new(&mut gpu, seed)
+            tree = Taxonomy::new(&mut gpu, &life)
+            followed = none
+        }
+        let size = vec2(gpu.width as f32, gpu.height as f32)
+        // A click or a turn of the wheel on a panel is the panel's.
+        let on_panel = answer.covers(window.mouse() * size / gpu.scale)
+        if !window.left_held() { on_panels = false } else if !held && on_panel { on_panels = true }
+        let holding = window.left_held() && !on_panels
+        let wheel = if on_panel { 0.0 } else { window.mouse_wheel() }
+        if view.open { view.turn(window.mouse_wheel()) }
+        let dragged = if holding && held { window.mouse_moved() * window.scale() } else { vec2(0.0) }
+        if holding && !held { dragged_by = 0.0 }
+        dragged_by += dragged.length
+        let clicked = held && !holding && dragged_by < 5.0
+        held = holding
+        // Moving away lets go of who's followed.
+        if dragged_by >= 5.0 && holding { followed = none }
+        camera = camera.moved(size, window.mouse(), wheel, dragged)
+
+        if !paused { gone += speed }
+        while gone >= 1.0 {
+            life.step(&mut gpu)
+            tree.watch(&mut gpu, &life)
+            gone -= 1.0
+        }
+        // In slow motion, a tick's move is shown bit by bit.
+        let behind = if speed < 1.0 { 1.0 - gone } else { 0.0 }
+
+        if clicked {
+            let at = camera.under(size, window.mouse())
+            followed = nearest(&mut gpu, &life, at, (camera.pixel(size) * 12.0).max(2.0), best)
+            if followed { last = Portrait::of(&mut gpu, &life, &mut one, followed) }
+        }
+        if followed {
+            let now = Portrait::of(&mut gpu, &life, &mut one, followed)
+            if now.creature.matter == 0 || now.creature.born != last.creature.born {
+                followed = none
+            } else {
+                last = now
+                camera.middle = wrapped(now.creature.pos - now.creature.moved * behind)
+            }
+        }
+        let (middle, pixel) = (camera.middle, camera.pixel(size))
+        let ring = if followed { followed + 1 } else { 0 }
+        let seen = Seen::of(&life, behind, ring)
+        gpu.fullscreen((frag) => look(&seen, middle + frag.from_middle * pixel, pixel) as Color)
+
+        // Counting waits for the GPU, so only now and then.
+        if window.time() - counted > 1.0 {
+            census = life.census(&mut gpu)
+            counted = window.time()
+        }
+        let pace = if paused { "paused" } else { "{(speed * 100.0).round() / 100.0}x" }
+        if legend { specimens.draw(&mut gpu, window.time()) }
+        if view.open { view.draw(&mut gpu, &tree, gpu.width as f32 / gpu.scale, gpu.height as f32 / gpu.scale) }
+        let shown = Panels {
+            tick: life.tick
+            seed
+            pace
+            fps: window.fps()
+            census
+            legend
+            slot: if followed { followed } else { 0 }
+            followed: if followed { last } else { none }
+            note: "{note}"
+        }
+        ui.begin(&window)
+        answer = panels(
+            &ui
+            &specimens
+            &shown
+            &tree
+            &mut view
+            gpu.width as f32 / gpu.scale
+            gpu.height as f32 / gpu.scale
+        )
+        if answer.export && followed != none {
+            note = "Exported"
+            let slot = followed else 0
+            let name = export(&mut gpu, &life, &tree, &last, slot) else e => "nothing: {e}"
+            note = "Exported {name}"
+        }
+        if answer.tree_turned { view.open = !view.open }
+        if answer.picked {
+            // One that's still alive of those there were at the last count.
+            for slot in tree.some_of(answer.picked, 50).as_slice() {
+                let it = Portrait::of(&mut gpu, &life, &mut one, slot)
+                if it.creature.matter > 0 && it.creature.born < tree.tick.max(1) {
+                    followed = slot
+                    last = it
+                    camera.across = camera.across.min(60.0)
+                    view.open = false
+                    break
+                }
+            }
+        }
+        if answer.legend_turned { legend = !legend }
+        ui.end_over(&mut window, &mut gpu)
+        gpu.present()
+    }
+}

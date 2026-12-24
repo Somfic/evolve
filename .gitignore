@@ -1,0 +1,7 @@
+.build/
+.som
+@package.local
+*.png
+/.direnv
+*.world
+*-[0-9]*-[0-9]*.json
