@@ -11,7 +11,7 @@ CLI from `~/som` (`SOM_HOME`), built first if it changed.
 - `EVOLVE_SAVE=old.world` keeps the world it ends with, S in the window saves too, and `EVOLVE_LOAD=old.world just run` goes on
   from one: try a change of the rules on a grown world. A file from before `Creature`, `Genome` or `Act` changed is refused.
 - Export, under a followed creature's name, writes its picture and JSON to the folder the program runs in.
-- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing, with `EVOLVE_PLAIN=1` the sea has no regions or rocks, with `EVOLVE_HEALTHY=1` nobody falls ill, with `EVOLVE_NIGHTLESS=1` it never gets dark: what a trait does without its use is the control
+- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing, with `EVOLVE_PLAIN=1` the sea has no regions or rocks, with `EVOLVE_HEALTHY=1` nobody falls ill, with `EVOLVE_NIGHTLESS=1` it never gets dark, with `EVOLVE_DUST=1` all that dies is dust at once: what a trait does without its use is the control
   for whether it's selected.
 - `just test` runs the tests, those of the packages it uses too; `just test . --filter matter` only some.
 

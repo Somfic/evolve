@@ -849,6 +849,50 @@ fn those_with_two_grips_grow_into_colonies() {
 }
 
 @test
+fn the_big_dead_sink_whole_and_crumble() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 1, Rules { mutation: false, disease: false })
+    // Twenty big bodies with nothing to live on, high over the deep, in open water.
+    let mut big = Genome::luca()
+    big.segments[0] = Segment { kind: MUSCLE, parent: 0, angle: 0.0, length: 3.0, width: 1.5, mirror: 0 }
+    let one = gpu.upload(&[big])
+    gpu.fill(&mut life.genomes, (_i) => one.clamped(0))
+    gpu.fill(&mut life.traits, (_i) => one.clamped(0).grown().traits(0.0))
+    gpu.fill(&mut life.parts, (i) => {
+        let shape = one.clamped(0).grown()
+        shape.parts[i % SEGMENTS]
+    })
+    let places = life.water.places
+    gpu.fill(&mut life.creatures, (i) => {
+        let pos = vec2(i as f32 * 5.0 + 2.0, 200.0)
+        if i > 200 || place_at(&places, pos).rock < 40.0 { return NOBODY }
+        Creature { pos, matter: 18000, energy: 30, parent: 9, parent_born: 99, ..NOBODY }
+    })
+    life.find(&mut gpu)
+    let before = life.census(&mut gpu)
+    run(&mut life, &mut gpu, 20)
+    let dead = life.census(&mut gpu)
+    assert(
+        dead.alive == 0 && dead.bodies == before.alive && dead.bodies > 5
+        "{dead.bodies} of {before.alive} are whole"
+    )
+    run(&mut life, &mut gpu, 800)
+    let sunk = life.census(&mut gpu)
+    assert(sunk.all_matter() == before.all_matter(), "with no matter made or lost")
+    assert(sunk.bodies == dead.bodies && sunk.matter < dead.matter, "they crumble")
+    let creatures = life.creatures
+    let mut deep: gpu::Atomic<u32> = gpu.atomics(1)
+    gpu.clear(&mut deep)
+    gpu.each(SLOTS, (i) => { if creatures.clamped(i).pos.y > 260.0 && deep.len > 0 { deep.add(0, 1) } })
+    let mut n = [0 as u32]
+    gpu.read(&deep.plain(), &mut n)
+    assert(n[0] * 4 > sunk.bodies * 3, "and sink: {n[0]} of {sunk.bodies} did")
+    run(&mut life, &mut gpu, 10000)
+    let gone = life.census(&mut gpu)
+    assert(gone.bodies == 0 && gone.all_matter() == before.all_matter(), "until there's nothing left: {gone.bodies}")
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()

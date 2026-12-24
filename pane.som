@@ -687,8 +687,10 @@ fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
         say(ctx, "Sees nobody near", 13.0, PLAIN)
         return
     }
-    let g = tree.species_of(&shown.noticed.creature, p.seen - 1, shown.tick)
-    say(ctx, "Sees a {small(tree.groups()[g as usize].name)}", 13.0, PLAIN, true)
+    if shown.noticed.creature.dead > 0 { say(ctx, "Sees a dead body", 13.0, PLAIN, true) } else {
+        let g = tree.species_of(&shown.noticed.creature, p.seen - 1, shown.tick)
+        say(ctx, "Sees a {small(tree.groups()[g as usize].name)}", 13.0, PLAIN, true)
+    }
     bar(ctx, "How near", v[8], NOTICED)
     sided(ctx, "Where", v[9], "left", "right", NOTICED)
     sided(ctx, "Looks", v[10], "fleshy", "leafy", colour_of(LEAF))

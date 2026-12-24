@@ -196,7 +196,7 @@ impl Taxonomy {
         let (creatures, traits, parts) = (life.creatures, life.traits, life.parts)
         gpu.fill(&mut .noted, (i) => {
             let c = creatures.clamped(i)
-            if c.matter == 0 { return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 } }
+            if c.matter == 0 || c.dead > 0 { return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 } }
             let body = traits.clamped(i)
             // Any there is at all counts as some.
             let part = (area: f32) => if area <= 0.0 { 0 as u32 } else {

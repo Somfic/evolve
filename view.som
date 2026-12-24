@@ -384,7 +384,7 @@ fn nearest(gpu: &mut wgpu::Gpu, life: &Life, at: Vec2, reach: f32, best: gpu::At
         let second = turn == 1
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
-            if c.matter > 0 && best.len >= 2 {
+            if c.matter > 0 && c.dead == 0 && best.len >= 2 {
                 let far = way_to(at, c.pos).length
                 if far < reach {
                     let key = (far * 65536.0) as u32
@@ -521,7 +521,7 @@ pub fn watch() {
         }
         if followed {
             let now = Portrait::of(&mut gpu, &life, &mut one, followed)
-            if now.creature.matter == 0 || now.creature.born != last.creature.born {
+            if now.creature.matter == 0 || now.creature.dead > 0 || now.creature.born != last.creature.born {
                 followed = none
             } else {
                 last = now
@@ -609,7 +609,7 @@ pub fn watch() {
             // One that's still alive of those there were at the last count.
             for slot in tree.some_of(answer.picked, 50).as_slice() {
                 let it = Portrait::of(&mut gpu, &life, &mut one, slot)
-                if it.creature.matter > 0 && it.creature.born < tree.tick().max(1) {
+                if it.creature.matter > 0 && it.creature.dead == 0 && it.creature.born < tree.tick().max(1) {
                     followed = slot
                     last = it
                     camera.across = camera.across.min(60.0)

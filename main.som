@@ -4,7 +4,7 @@
 //! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, with
 //! `EVOLVE_AIRLESS=1` oxygen does nothing, and with `EVOLVE_MINDLESS=1` brains don't. With `EVOLVE_PLAIN=1`
 //! the sea is open water all over, with `EVOLVE_HEALTHY=1` nobody falls ill,
-//! with `EVOLVE_NIGHTLESS=1` it never gets dark.
+//! with `EVOLVE_NIGHTLESS=1` it never gets dark, and with `EVOLVE_DUST=1` all that dies is dust at once.
 use som::c
 use som::io
 use wgpu
@@ -32,6 +32,7 @@ pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
         places: number("EVOLVE_PLAIN", 0) == 0
         disease: number("EVOLVE_HEALTHY", 0) == 0
         nights: number("EVOLVE_NIGHTLESS", 0) == 0
+        remains: number("EVOLVE_DUST", 0) == 0
         mind: number("EVOLVE_MINDLESS", 0) == 0
     }
     let path: string? = io::get_env("EVOLVE_LOAD")
