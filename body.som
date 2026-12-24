@@ -2,13 +2,13 @@
 use som::gpu
 
 /// Matter in a unit of area of body. Armour is this much again.
-pub @const DENSITY: f32 = 8192.0
+pub @const DENSITY: f32 = 4096.0
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
 /// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
 @const UPKEEP: [f32; 15] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0, 14.0, 3.0, 3.0, 2.0]
 /// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks.
-@const LIFT: [f32; 15] = [0.0, 0.10, -0.20, -0.03, -0.60, -0.04, 0.0, 0.0, 0.0, 0.0, 0.0, -0.02, -0.50, 1.50, -0.15]
+@const LIFT: [f32; 15] = [0.0, 0.10, -0.20, 0.0, -0.60, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.50, 1.50, -0.15]
 /// And what any part costs, however small, so that one of no use doesn't come along for free.
 @const PART_UPKEEP: f32 = 0.4
 @const NERVE_UPKEEP: f32 = 0.05

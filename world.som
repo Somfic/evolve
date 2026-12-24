@@ -14,15 +14,16 @@ pub @const CELL_AREA: f32 = 16.0
 pub @const MATTER_PER_CELL: u32 = 12288
 /// How much of it is the soup that life starts on, dead matter that never lived. The rest is dissolved.
 @const SOUP: u32 = 11000
-/// One in this many of what's in a cell goes to each of the four beside it, each tick.
-@const NUTRIENT_SPREAD: u32 = 12
-@const DETRITUS_SPREAD: u32 = 60
+/// One in this many of what's in a cell goes to each of the four beside it, every other tick: what's dissolved on the even
+/// ones, what's dead and oxygen on the odd ones.
+@const NUTRIENT_SPREAD: u32 = 6
+@const DETRITUS_SPREAD: u32 = 30
 /// One in this many of the detritus falls apart into nutrients by itself, each tick.
 @const DECAY: u32 = 16384
 /// Water full of oxygen has this much in a cell. It isn't matter as bodies are, so it's made and lost: leaves make it, gills
 /// use it up, and it escapes to the air.
 pub @const AIRY: u32 = 4096
-@const OXYGEN_SPREAD: u32 = 12
+@const OXYGEN_SPREAD: u32 = 6
 /// One in this many of the oxygen in a cell escapes, each tick.
 @const ESCAPE: u32 = 512
 /// The iron dissolved in each cell when the world begins. Oxygen rusts it before any stays in the water, as it did in the
@@ -66,9 +67,20 @@ pub struct Place {
     pub cave: f32
     /// How strongly a hot vent works there, 0 to 1.
     pub vent: f32
+    /// 1 where there are nights.
+    pub nights: f32
 }
 
-pub @const OPEN_WATER: Place = Place { rock: 100.0, light: 1.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0, vent: 0.0 }
+pub @const OPEN_WATER: Place = Place {
+    rock: 100.0
+    light: 1.0
+    rush: 0.0
+    depth: 0.0
+    reef: 0.0
+    cave: 0.0
+    vent: 0.0
+    nights: 0.0
+}
 
 /// Places are worked out this many a side, once.
 @const MAP: usize = 512
@@ -148,6 +160,7 @@ fn made_at(pos: Vec2, seed: u32) -> Place {
         reef: 0.0
         cave: 0.0
         vent: 0.0
+        nights: 0.0
     }
     place.light = (1.1 * (-pos.y / CLARITY).exp() - 0.04).max(0.0)
     // Here and there a tunnel winds through the rock, not far under it, and dark a little way in.
@@ -209,7 +222,7 @@ pub fn place_at(places: &gpu::Buffer<Place>, pos: Vec2) -> Place {
     let at = pos / MAP_CELL - vec2(0.5)
     let low = vec2(at.x.floor(), at.y.floor())
     let part = at - low
-    let mut place = Place { rock: 0.0, light: 0.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0, vent: 0.0 }
+    let mut place = Place { rock: 0.0, light: 0.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0, vent: 0.0, nights: 0.0 }
     for dy in 0..2 {
         for dx in 0..2 {
             let x = (low.x as i32 + dx + MAP as i32) as usize % MAP
@@ -223,6 +236,7 @@ pub fn place_at(places: &gpu::Buffer<Place>, pos: Vec2) -> Place {
             place.reef = place.reef + one.reef * much
             place.cave = place.cave + one.cave * much
             place.vent = place.vent + one.vent * much
+            place.nights = place.nights + one.nights * much
         }
     }
     place
@@ -274,13 +288,17 @@ pub fn in_sight(places: &gpu::Buffer<Place>, from: Vec2, way: Vec2) -> bool {
 }
 
 /// How light it is at `pos`, which is `place`, 0 to 1: less the deeper, some waters duller than others, and seasons that
-/// come from one side to the other.
-pub fn light_at(place: Place, pos: Vec2, tick: u32) -> f32 {
+/// come from one side to the other, and nights.
+pub fn light_at(place: Place, pos: Vec2, tick: u32) -> f32 = light_by(place, pos, tick, sun_at(tick))
+
+/// The same with as much of the `sun` as is given, where there are nights.
+pub fn light_by(place: Place, pos: Vec2, tick: u32, sun: f32) -> f32 {
     if place.rock < 0.0 { return 0.0 }
     let turn = f32::PI * 2.0 / SIZE
     let patches = 0.8 + 0.2 * (pos.x * turn * 2.0).sin()
     let season = 1.0 + 0.25 * (tick as f32 * f32::PI * 2.0 / YEAR + pos.x * turn).sin()
-    (patches * season * place.light).clamp(0.0, 1.0)
+    let brighter = 1.0.mix(BRIGHTER, place.nights)
+    (patches * season * place.light * brighter).clamp(0.0, 1.0) * 1.0.mix(sun, place.nights)
 }
 
 /// The same where the place isn't known yet.
@@ -289,6 +307,16 @@ pub fn light_there(places: &gpu::Buffer<Place>, pos: Vec2, tick: u32) -> f32 = l
     pos
     tick
 )
+
+/// A day and a night, in ticks, and how much brighter days are than it would be without nights, so that there's about as much
+/// light in all.
+pub @const DAY: u32 = 800
+@const BRIGHTER: f32 = 1.9
+
+/// How much of the sun there is, 0 to 1: full for some of the day, none for some of the night.
+pub fn sun_at(tick: u32) -> f32 {
+    ((tick as f32 * f32::PI * 2.0 / DAY as f32).sin() * 1.8 + 0.6).clamp(0.0, 1.0)
+}
 
 /// How strong the currents are, a unit of sea a tick, about.
 @const CURRENT: f32 = 0.012
@@ -313,13 +341,13 @@ pub fn flow_at(place: Place, pos: Vec2, tick: u32) -> Vec2 {
     (flow + vec2(place.rush, -UPDRAFT * place.vent)) * place.rock.smoothstep(0.0, 6.0)
 }
 
-/// One in this many of the dead matter in a cell sinks to the one below, each tick, but for the finest, which stays afloat.
-@const SINKING: u32 = 150
+/// One in this many of the dead matter in a cell sinks to the one below, every other tick, but for the finest, which stays afloat.
+@const SINKING: u32 = 75
 @const AFLOAT: u32 = 3000
 /// Swirls too small to see carry what's dissolved this many cells at once. Without them what sinks would hardly come back
 /// up, and the light would have nothing to grow.
 @const STIR: usize = 8
-@const STIRRING: u32 = 24
+@const STIRRING: u32 = 12
 
 /// Whether `cell` is all rock, which holds what's in it for good.
 fn solid(places: &gpu::Buffer<Place>, cell: usize) -> bool {
@@ -364,7 +392,7 @@ pub struct Water {
 impl Water {
     /// All matter is dissolved, or the soup life starts on; `taken` of the soup is in the first creatures.
     /// All of it is open water if there are no `regions`.
-    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, regions: bool) -> Water {
+    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, regions: bool, nights: bool) -> Water {
         let mut water = Water {
             places: gpu.buffer(MAP * MAP)
             flows: gpu.buffer(CELLS)
@@ -379,7 +407,9 @@ impl Water {
         }
         gpu.fill(&mut water.places, (i) => {
             let pos = vec2((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5) * MAP_CELL
-            if regions { made_at(pos, seed) } else { OPEN_WATER }
+            let mut place = if regions { made_at(pos, seed) } else { OPEN_WATER }
+            place.nights = if nights { 1.0 } else { 0.0 }
+            place
         })
         water.look_at_flows(gpu, 0)
         let mut nutrient = water.nutrient.plain()
@@ -438,21 +468,24 @@ impl Water {
             }
         })
         let places = .places
-        spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
-        spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
-        spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1)
-        spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1)
+        if tick % 2 == 0 {
+            spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
+            spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
+        } else {
+            spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1)
+            spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1)
+            // What's dead sinks, and so feeds the deep, where no light does.
+            let now = .detritus.plain()
+            let mut next = .spare.plain()
+            gpu.fill(&mut next, (i) => {
+                let here = now.clamped(i)
+                let left = here - sinking(&places, i, here)
+                let over = beside(i, 3, 1)
+                if over < CELLS { left + sinking(&places, over, now.clamped(over)) } else { left }
+            })
+            mem::swap(&mut .detritus, &mut .spare)
+        }
         gpu.clear(&mut .oxygen_change)
-        // What's dead sinks, and so feeds the deep, where no light does.
-        let now = .detritus.plain()
-        let mut next = .spare.plain()
-        gpu.fill(&mut next, (i) => {
-            let here = now.clamped(i)
-            let left = here - sinking(&places, i, here)
-            let over = beside(i, 3, 1)
-            if over < CELLS { left + sinking(&places, over, now.clamped(over)) } else { left }
-        })
-        mem::swap(&mut .detritus, &mut .spare)
         gpu.clear(&mut .nutrient_change)
         gpu.clear(&mut .detritus_change)
     }

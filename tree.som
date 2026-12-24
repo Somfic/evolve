@@ -100,7 +100,7 @@ impl TreeView {
     /// is about in the middle. Past `ROWS` of them, the least of those that are gone are left out.
     fn arrange(&mut self, gpu: &mut wgpu::Gpu, tree: &Taxonomy) {
         let rank = .rank as usize
-        let groups = tree.groups.as_slice()
+        let groups = tree.groups()
         let mut found: List<u32> = List::empty()
         let mut there: List<bool> = List::with_capacity(groups.len)
         for _ in groups { there.push(false) }
@@ -223,7 +223,7 @@ impl TreeView {
             .off.push(if parent == 0 { 0 } else { row_of[(parent - 1) as usize] })
         }
 
-        let now = tree.tick.max(1) as f32
+        let now = tree.tick().max(1) as f32
         let mut most: u32 = 1
         for g in .shown.as_slice() { most = most.max(groups[g as usize].most) }
         let mut many: List<f32> = List::with_capacity(.shown.len * TIMES)
@@ -264,9 +264,9 @@ impl TreeView {
     pub fn draw(&mut self, gpu: &mut wgpu::Gpu, tree: &Taxonomy, wide: f32, tall: f32) {
         let room = TreeView::room(wide, tall)
         .sight = vec2(room.x - NAMES, room.y)
-        if .of[0] != tree.tick || .of[1] != .rank {
+        if .of[0] != tree.tick() || .of[1] != .rank {
             let turned_to = .of[1] != .rank
-            .of = (tree.tick, .rank)
+            .of = (tree.tick(), .rank)
             .arrange(gpu, tree)
             // It opens on the first of all.
             if turned_to {
@@ -401,7 +401,7 @@ impl TreeView {
                 begun = true
             }
             let g = .shown[i]
-            let group = &tree.groups.as_slice()[g as usize]
+            let group = &tree.groups()[g as usize]
             cui_push_id_int(ctx, g as i32)
             let mut strip: CuiBox = zeroed()
             strip.height = fixed(b.high)

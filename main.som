@@ -3,7 +3,8 @@
 //! from one, with or without a window. `EVOLVE_SEED=2` is another world, and in one with `EVOLVE_BLIND=1` eyes tell nothing, with
 //! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, with
 //! `EVOLVE_AIRLESS=1` oxygen does nothing, and with `EVOLVE_MINDLESS=1` brains don't. With `EVOLVE_PLAIN=1`
-//! the sea is open water all over, with `EVOLVE_HEALTHY=1` nobody falls ill.
+//! the sea is open water all over, with `EVOLVE_HEALTHY=1` nobody falls ill,
+//! with `EVOLVE_NIGHTLESS=1` it never gets dark.
 use som::c
 use som::io
 use wgpu
@@ -30,6 +31,7 @@ pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
         air: number("EVOLVE_AIRLESS", 0) == 0
         places: number("EVOLVE_PLAIN", 0) == 0
         disease: number("EVOLVE_HEALTHY", 0) == 0
+        nights: number("EVOLVE_NIGHTLESS", 0) == 0
         mind: number("EVOLVE_MINDLESS", 0) == 0
     }
     let path: string? = io::get_env("EVOLVE_LOAD")
@@ -61,6 +63,7 @@ fn main() {
             "{census.line(life.tick)}, {speed.round()} ticks/s\n  {census.swimmers()}\n  {census.air()}\n  {census.deaths()}"
         )
     }
+    tree.settle()
     let (species, ever) = tree.how_many(SPECIES)
     println("{species} species alive of {ever} there have been, {tree.remembered()} ancestors kept\n{tree.outline(2)}")
     let shot: string? = io::get_env("EVOLVE_SHOT")
@@ -69,5 +72,5 @@ fn main() {
         save(&mut gpu, &life, vec2(SIZE * 0.5), 96.0, "close-{shot}")
     }
     let path: string? = io::get_env("EVOLVE_SAVE")
-    if path { save_world(&mut gpu, &life, &tree, path) else e => println("{e}") }
+    if path { save_world(&mut gpu, &life, &mut tree, path) else e => println("{e}") }
 }

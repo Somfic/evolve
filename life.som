@@ -15,10 +15,10 @@ pub @const FOUNDERS: usize = 1024
 @const NUTRIENT_RATE: f32 = 40.0
 @const DETRITUS_RATE: f32 = 40.0
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
-@const BITE_RATE: f32 = 500.0
+@const BITE_RATE: f32 = 250.0
 @const ARMOUR_KEEPS: f32 = 0.9
 /// How much matter a unit of spike tears off who bites its owner, a tick. It's lost to the water, not to anyone.
-@const PRICK: f32 = 4000.0
+@const PRICK: f32 = 2000.0
 /// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
 @const STOLEN: f32 = 0.8
 /// Energy a unit of leaf makes a tick in full light.
@@ -34,6 +34,8 @@ pub @const FOUNDERS: usize = 1024
 @const SPARED: f32 = 0.7
 /// Energy a unit of body area can keep.
 @const STORE: f32 = 8192.0
+/// What part of that it keeps to live on, and doesn't grow with: else the first night would be its last.
+@const KEPT: f32 = 0.5
 /// The chance of dying each tick whatever happens.
 @const HAZARD: f32 = 0.0002
 /// Bitten down to less than this part of a whole body, it dies.
@@ -48,6 +50,9 @@ pub @const FOUNDERS: usize = 1024
 /// One that others are this far inside of has no room for a child: how far each is, as a part of the way to its middle, all
 /// together.
 @const CROWDED: f32 = 0.6
+/// How far the water jostles something tiny a tick, and how much less so what's bigger: that has to swim to get about.
+@const JOSTLED: f32 = 0.3
+@const HEAVIER: f32 = 1.5
 /// How fast lift takes a body up, or its weight down, for each unit of lift by unit of drag, and how fast it turns it right
 /// side up.
 @const RISING: f32 = 1.2
@@ -123,12 +128,14 @@ pub @const HEALTHY: u32 = 4294967295
 @const ILLNESS: u32 = 400
 @const FEVER: f32 = 1.0
 @const DEADLY: f32 = 0.0012
-/// The chance each tick to catch it from one who's as good as touching, how close that is, and how often it changes on the way.
-@const CATCHING: f32 = 0.03
+/// Who catches what is looked at once in so many ticks.
+@const ROUNDS: u32 = 4
+/// The chance each of those to catch it from one who's as good as touching, how close that is, and how often it changes on the way.
+@const CATCHING: f32 = 0.12
 @const CLOSE: f32 = 1.0
 @const SHIFTS: f32 = 0.03
-/// The chance each tick that a healthy creature falls ill of itself: how new diseases come.
-@const OUTBREAK: f32 = 0.0000002
+/// The chance each of those that a healthy creature falls ill of itself: how new diseases come.
+@const OUTBREAK: f32 = 0.0000008
 
 pub @const NOBODY: Creature = Creature {
     pos: vec2(0.0, 0.0)
@@ -171,8 +178,8 @@ pub fn wants(c: Creature, traits: Traits) -> Wants {
     let size = grown(c, traits)
     let leaf = traits.leaf * size
     let room = (full(traits) - c.matter as f32).max(0.0)
-    // Growing from nutrients is paid for with energy, never the last of it.
-    let affordable = c.energy as f32 * 0.5
+    // Growing from nutrients is paid for with energy, but not what it needs to get through a night.
+    let affordable = (c.energy as f32 - traits.area * size * STORE * KEPT).max(0.0) * 0.5
     Wants {
         leaf
         nutrient: (leaf * NUTRIENT_RATE).min(room).min(affordable) as u32
@@ -381,7 +388,6 @@ pub struct Life {
     pub parts: gpu::Buffer<Part>
     pub where_: Whereabouts
     pub acts: gpu::Buffer<Act>
-    next_acts: gpu::Buffer<Act>
     /// The slots of those who have something to decide, side by side, and how many they are.
     thinkers: gpu::Atomic<u32>
     thinking: gpu::Atomic<u32>
@@ -423,6 +429,8 @@ pub struct Rules {
     pub mind: bool = true
     /// Whether the sea has regions, and rocks between them.
     pub places: bool = true
+    /// Whether it gets dark at night.
+    pub nights: bool = true
     /// Whether anyone falls ill, and whether there are hot vents.
     pub disease: bool = true
     pub vents: bool = true
@@ -693,7 +701,7 @@ fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * gr
 impl Life {
     pub fn new(gpu: &mut wgpu::Gpu, seed: u32, rules: Rules = Rules {}) -> Life {
         let mut life = Life {
-            water: Water::new(gpu, seed, rules.places)
+            water: Water::new(gpu, seed, rules.places, rules.nights)
             creatures: gpu.buffer(SLOTS)
             next: gpu.buffer(SLOTS)
             genomes: gpu.buffer(SLOTS)
@@ -708,7 +716,6 @@ impl Life {
                 near: gpu.buffer(SLOTS)
             }
             acts: gpu.buffer(SLOTS)
-            next_acts: gpu.buffer(SLOTS)
             thinkers: gpu.atomics(SLOTS)
             thinking: gpu.atomics(1)
             claims: gpu.atomics(SLOTS)
@@ -900,19 +907,21 @@ impl Life {
                 }
             }
         })
-        gpu.fill(&mut .next_acts, (_i) => STILL)
-
         // They look round, think, and bite what their mouths touch.
-        let (wires, before) = (.wires, .acts)
+        let wires = .wires
         let (thinkers, thinking) = (.thinkers.plain(), .thinking.plain())
-        let acts = .next_acts.scattered()
+        // Who has nothing to decide keeps still from when it's born: what was in its slot is wiped as it dies.
+        let acts = .acts.scattered()
         gpu.each(SLOTS, (n) => {
             if n as u32 >= thinking.clamped(0) { return }
             let i = thinkers.clamped(n) as usize
             let c = around.creatures.clamped(i)
             let body = around.traits.clamped(i)
-            if splits(i, c, body, &around.claimed, tick, seed) { return }
-            let mut last = before.clamped(i)
+            if splits(i, c, body, &around.claimed, tick, seed) {
+                if i < acts.len { acts.set(i, STILL) }
+                return
+            }
+            let mut last = acts.clamped(i)
             // What the slot's last creature had in mind isn't its own.
             if c.born + 1 >= tick { last = STILL }
             let perceived = sensed(&around, i, c, body, last.watched, tick, rules)
@@ -939,7 +948,6 @@ impl Life {
             }
             if i < acts.len { acts.set(i, act) }
         })
-        mem::swap(&mut .acts, &mut .next_acts)
 
         // What each biter gets, added up for the bitten.
         let acts = .acts
@@ -960,12 +968,14 @@ impl Life {
             jostled(&around, &acts, i, c, around.traits.clamped(i))
         })
         let pushes = .pushes
-        let (bodies, disease) = (.genomes, .rules.disease)
-        gpu.fill(&mut .fallen, (i) => {
-            let c = around.creatures.clamped(i)
-            if !disease || c.matter == 0 || c.ill > 0 { return HEALTHY }
-            caught(&around, i, c, around.traits.clamped(i), bodies.clamped(i).guard, tick, seed)
-        })
+        let (bodies, disease) = (.genomes, .rules.disease && tick % ROUNDS == 0)
+        if disease {
+            gpu.fill(&mut .fallen, (i) => {
+                let c = around.creatures.clamped(i)
+                if c.matter == 0 || c.ill > 0 { return HEALTHY }
+                caught(&around, i, c, around.traits.clamped(i), bodies.clamped(i).guard, tick, seed)
+            })
+        }
         let fallen = .fallen
 
         // Each child's genome: its parent's, mixed with another's, then changed a little. Apart from the rest, as the driver
@@ -1011,6 +1021,7 @@ impl Life {
         let others = .others.plain()
         let genomes = .genomes
 
+        let acts = .acts.scattered()
         // Everyone gets their share, lives a tick, and dies, splits or is born.
         let leaf_total = .leaf_asked.plain()
         let nutrient_total = .nutrient_asked.plain()
@@ -1141,12 +1152,15 @@ impl Life {
             if cell < oxygen_change.len {
                 oxygen_change.add(cell, (got.light * LIGHT_YIELD) as i32 - day.breathed as i32)
             }
-            if dies { return NOBODY }
+            if dies {
+                if i < acts.len { acts.set(i, STILL) }
+                return NOBODY
+            }
             let mut after = left
             after.matter = day.matter
             after.squeezed = pushes.clamped(i).z
             let pushed = vec2(pushes.clamped(i).x, pushes.clamped(i).y)
-            if c.ill > 0 { after.ill = c.ill - 1 } else if fallen.clamped(i) != HEALTHY {
+            if c.ill > 0 { after.ill = c.ill - 1 } else if disease && fallen.clamped(i) != HEALTHY {
                 after.ill = ILLNESS
                 after.strain = fallen.clamped(i)
             }
@@ -1163,7 +1177,8 @@ impl Life {
             let swim = if fast > FASTEST { swim * (FASTEST / fast) } else { swim }
             let held = (body.fin / body.area.max(0.01) * RUDDER).min(1.0) * (fast / CRUISE).min(1.0)
             let loose = 1.0 - held * STEADIED
-            let jitter = vec2(random.next() - 0.5, random.next() - 0.5) * (0.3 * loose)
+            let jitter = vec2(random.next() - 0.5, random.next() - 0.5)
+                * (JOSTLED * loose / (1.0 + body.area * size * HEAVIER))
             let turn = turn / body.spin_drag * (1.0 + held)
             // Up and down are only in a sea with a bottom.
             let place = place_at(&places, c.pos)

@@ -65,7 +65,8 @@ fn shape_of_file() -> [u32; 5] = [
 ]
 
 /// Writes the world to `path`.
-pub fn save_world(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, path: string) -> !{
+pub fn save_world(gpu: &mut wgpu::Gpu, life: &Life, tree: &mut Taxonomy, path: string) -> !{
+    tree.settle()
     let file = c::fopen(path.c_str, "wb")
     if file == mem::null() { fail "can't write {path}" }
     let mut out = Writing { file, well: true }

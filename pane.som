@@ -473,7 +473,9 @@ fn world(ctx: Ctx, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, b
     let at = panel(ctx, "world", 310.0, tallest)
     say(ctx, "{census.alive} creatures", 20.0, PLAIN, true)
     say(ctx, "Tick {shown.tick}, up to {census.generation} generations", 13.0, FAINT)
-    say(ctx, "Speed {shown.pace}, {shown.fps} fps, world {shown.seed}", 13.0, FAINT)
+    let sun = sun_at(shown.tick)
+    let time = if sun > 0.95 { "day" } else if sun < 0.05 { "night" } else { "twilight" }
+    say(ctx, "Speed {shown.pace}, {shown.fps} fps, world {shown.seed}, {time}", 13.0, FAINT)
     cui_gap(ctx, 4.0)
     say(ctx, "What they live on", 13.0, FAINT)
     bar(ctx, "Light", census.by_light as f32 / all, colour_of(LEAF))
@@ -535,7 +537,7 @@ fn legend(ctx: Ctx, specimens: &Specimens, tallest: f32) -> (CuiRect, bool) {
         "Controls"
         13.0
         FAINT
-        "Click a creature to follow it. Drag to move, scroll to zoom. 1 to 4 set the speed, 1 is slow motion. Space pauses, R starts a new world, S saves this one, T shows the family tree, W hides the rings that swimmers make in the water, L hides this."
+        "Click a creature to follow it. Drag to move, scroll to zoom. 1 to 4 set the speed, 1 is slow motion, and 5 goes as fast as it can. Space pauses, R starts a new world, S saves this one, T shows the family tree, W hides the rings that swimmers make in the water, L hides this."
     )
     cui_box_end(ctx)
     (at, closed)
@@ -545,7 +547,7 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     let tick = shown.tick
     let mut brain: CuiRect = zeroed()
     let species = tree.species_of(&p.creature, shown.slot, tick)
-    let kin = &tree.groups.as_slice()[species as usize]
+    let kin = &tree.groups()[species as usize]
     let at = panel(ctx, "creature", 330.0, tallest)
     say(ctx, kin.name, 20.0, painted(1.0, 0.93, 0.68, 1.0), true)
     say(ctx, "{p.name()}, one of {kin.alive} of its species, in {place_name(p.place)}", 13.0, FAINT)
@@ -662,7 +664,7 @@ fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
     if v[7] > 0.0 { bar(ctx, "Pain", v[7], vec3(0.95, 0.25, 0.25)) }
     if p.felt != 0 {
         let g = tree.species_of(&shown.felt.creature, p.felt - 1, shown.tick)
-        say(ctx, "Feels a {small(tree.groups.as_slice()[g as usize].name)} swim", 13.0, PLAIN, true)
+        say(ctx, "Feels a {small(tree.groups()[g as usize].name)} swim", 13.0, PLAIN, true)
         bar(ctx, "How strongly", v[12], FELT)
         sided(ctx, "Where", v[13], "left", "right", FELT)
     } else if feels { say(ctx, "Feels nobody swimming near", 13.0, PLAIN) }
@@ -677,7 +679,7 @@ fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
         return
     }
     let g = tree.species_of(&shown.noticed.creature, p.seen - 1, shown.tick)
-    say(ctx, "Sees a {small(tree.groups.as_slice()[g as usize].name)}", 13.0, PLAIN, true)
+    say(ctx, "Sees a {small(tree.groups()[g as usize].name)}", 13.0, PLAIN, true)
     bar(ctx, "How near", v[8], NOTICED)
     sided(ctx, "Where", v[9], "left", "right", NOTICED)
     sided(ctx, "Looks", v[10], "fleshy", "leafy", colour_of(LEAF))
@@ -725,7 +727,7 @@ fn family(ctx: Ctx, tree: &Taxonomy, species: u32) {
     let mut at = tree.came_from(species)
     for _ in 0..4 {
         let g = at else break
-        text = "{text}{if text.len == 0 { "Came from the " } else { ", and that from the " }}{small("{tree.groups.as_slice()[g as usize].name}")}"
+        text = "{text}{if text.len == 0 { "Came from the " } else { ", and that from the " }}{small("{tree.groups()[g as usize].name}")}"
         at = tree.came_from(g)
     }
     titled(ctx, "Its family", 13.0, FAINT, if text.len > 0 { "{text}." } else { "Of the first cell's own species." })
@@ -738,7 +740,7 @@ fn family(ctx: Ctx, tree: &Taxonomy, species: u32) {
         cui_box_begin(ctx, &label)
         say(ctx, RANK_NAMES[rank], 12.0, FAINT)
         cui_box_end(ctx)
-        say(ctx, tree.groups.as_slice()[g as usize].name, 13.0, PLAIN)
+        say(ctx, tree.groups()[g as usize].name, 13.0, PLAIN)
         cui_box_end(ctx)
     }
 }

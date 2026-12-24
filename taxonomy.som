@@ -12,6 +12,7 @@
 //! came from one ancestor, and what has a name keeps it.
 use som::gpu
 use som::mem
+use som::task
 use wgpu
 
 pub @const RANKS: usize = 7
@@ -99,108 +100,96 @@ pub struct Group {
     pub counts: List<u32>
 }
 
+/// Watches the world, for its family tree. Sorting that out takes a while, so a task does it beside the program, on a copy;
+/// until it's done, the last one is what's shown.
 pub struct Taxonomy {
-    pub groups: List<Group>
-    nodes: List<Node>
-    /// Each slot's node, and 1, as of `tick`.
-    here: List<u32>
-    pub tick: u32
-    seed: u32
+    known: Arc<Lineage>
     noted: gpu::Buffer<Sighting>
     notes: List<Sighting>
+    /// When it was last noted who's alive, and the task that sorts that out, if it isn't done.
+    noted_at: u32
+    sorting: Job<Lineage>?
+}
+
+/// `known`, with all who are alive at `tick` as `notes` say.
+@task
+fn sorted(known: Arc<Lineage>, notes: List<Sighting>, tick: u32) -> Lineage {
+    let mut new = known.another()
+    new.sort_out(&notes, tick)
+    new
 }
 
 impl Taxonomy {
     /// Starts with a world that has just begun.
     pub fn new(gpu: &mut wgpu::Gpu, life: &Life) -> Taxonomy {
-        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
-        let mut tree = Taxonomy {
-            groups: List::empty()
-            nodes: List::empty()
-            here: List::empty()
-            tick: 0
-            seed: life.seed
-            noted: gpu.buffer(SLOTS)
-            notes: List::empty()
-        }
-        for _ in 0..SLOTS {
-            tree.notes.push(empty)
-            tree.here.push(1)
-        }
+        let mut tree = Taxonomy::of(gpu, Lineage::none_yet(life.seed), life.tick)
         tree.note(gpu, life)
-        // All of the first are the same, and come from the one before them.
-        for s in tree.notes.as_slice() {
-            if s.ancestor != 0 {
-                tree.nodes.push(Node { parent: 0, seen: s, tick: 0, species: 0, own: 0, all: 0 })
-                break
-            }
-        }
-        let first = form_of(tree.nodes[0].seen)
-        let species = tree.found(NOTHING_BEFORE, first, 0)
-        tree.nodes[0].species = species
-        tree.sort_out(life.tick)
+        let mut first = Lineage::none_yet(life.seed)
+        first.begin(&tree.notes, life.tick)
+        tree.known = Arc::new(first)
         tree
     }
 
-    /// Writes all of it.
-    mod fn save(&self, out: &mut Writing) {
-        out.put(&[.tick, .nodes.len as u32, .groups.len as u32])
-        out.put(.nodes.as_slice())
-        out.put(.here.as_slice())
-        for g in .groups.as_slice() {
-            out.put(&[g.rank as u32, g.within, g.from, g.began, g.alive, g.most, g.counted_from, g.counts.len as u32])
-            out.put(&[g.form])
-            out.put_text(&g.name)
-            out.put_text(&g.genus)
-            out.put(g.counts.as_slice())
-        }
+    fn of(gpu: &mut wgpu::Gpu, known: Lineage, tick: u32) -> Taxonomy {
+        let mut notes: List<Sighting> = List::with_capacity(SLOTS)
+        for _ in 0..SLOTS { notes.push(Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }) }
+        Taxonomy { known: Arc::new(known), noted: gpu.buffer(SLOTS), notes, noted_at: tick, sorting: none }
     }
 
-    /// What `save` wrote.
     mod fn open(gpu: &mut wgpu::Gpu, from: &mut Opening, seed: u32) -> Taxonomy {
-        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
-        let (tick, nodes, groups) = (from.number(), from.number(), from.number())
-        let mut tree = Taxonomy {
-            groups: List::empty()
-            nodes: from.some(nodes as usize, Node { parent: 0, seen: empty, tick: 0, species: 0, own: 0, all: 0 })
-            here: from.some(SLOTS, 0 as u32)
-            tick
-            seed
-            noted: gpu.buffer(SLOTS)
-            notes: List::empty()
-        }
-        for _ in 0..SLOTS { tree.notes.push(empty) }
-        for _ in 0..groups {
-            let mut n = [0 as u32; 8]
-            from.get(&mut n)
-            let mut form = [form_of(empty)]
-            from.get(&mut form)
-            let name = from.text()
-            let genus = from.text()
-            tree.groups.push(
-                Group {
-                    rank: n[0] as usize
-                    name
-                    genus
-                    within: n[1]
-                    from: n[2]
-                    form: form[0]
-                    began: n[3]
-                    alive: n[4]
-                    most: n[5]
-                    counted_from: n[6]
-                    counts: from.some(n[7] as usize, 0 as u32)
-                }
-            )
-        }
-        tree
+        let known = Lineage::open(from, seed)
+        let tick = known.tick
+        Taxonomy::of(gpu, known, tick)
     }
+
+    /// Writes all of it. To be called when it's `settled`.
+    mod fn save(&self, out: &mut Writing) { .known.save(out) }
 
     /// Notes who's alive, if `life` has come to an `ERA`. To be called after each tick.
     pub fn watch(&mut self, gpu: &mut wgpu::Gpu, life: &Life) {
-        if life.tick % ERA != 0 || life.tick == .tick { return }
+        if .sorting {
+            let done = .sorting.poll()
+            if done { .take_in(done) }
+        }
+        if life.tick % ERA != 0 || life.tick == .noted_at { return }
+        .settle()
         .note(gpu, life)
-        .sort_out(life.tick)
+        .noted_at = life.tick
+        let mut notes: List<Sighting> = List::with_capacity(SLOTS)
+        for s in .notes.as_slice() { notes.push(s) }
+        .sorting = sorted(Share::share(&.known), notes, life.tick)
+    }
+
+    fn take_in(&mut self, done: Lineage) {
+        .known = Arc::new(done)
+        .sorting = none
+    }
+
+    /// Waits until all that was noted is sorted out.
+    pub fn settle(&mut self) {
+        let mut asked: Job<Lineage>? = none
+        mem::swap(&mut .sorting, &mut asked)
+        if asked { .take_in(asked.wait()) }
+    }
+
+    pub fn groups(&self) -> &[Group] = .known.groups.as_slice()
+    pub fn tick(&self) -> u32 = .known.tick
+    pub fn ranks_of(&self, g: u32) -> [u32; 7] = .known.ranks_of(g)
+    pub fn came_from(&self, g: u32) -> u32? = .known.came_from(g)
+    pub fn some_of(&self, g: u32, most: usize) -> List<u32> = .known.some_of(g, most)
+    pub fn how_many(&self, rank: usize) -> (u32, u32) = .known.how_many(rank)
+    pub fn remembered(&self) -> usize = .known.remembered()
+    pub fn outline(&self, deepest: usize) -> string = .known.outline(deepest)
+
+    /// The species of the creature in `slot`, one born since the last count being of its ancestor's.
+    pub fn species_of(&self, c: &Creature, slot: u32, tick: u32) -> u32 {
+        let mut at = if tick == .noted_at { slot } else { c.ancestor }
+        // While that's being sorted out, by who that one's ancestor was at the count before.
+        if .noted_at != .known.tick {
+            let s = .notes.as_slice().get(at as usize) else return 0
+            at = s.ancestor.max(1) - 1
+        }
+        .known.species_at(at)
     }
 
     fn note(&mut self, gpu: &mut wgpu::Gpu, life: &Life) {
@@ -240,16 +229,129 @@ impl Taxonomy {
         })
         gpu.read(&.noted, .notes.as_slice_mut())
     }
+}
+
+/// Everything that's known of who descends from whom, as of `tick`.
+struct Lineage {
+    pub groups: List<Group>
+    nodes: List<Node>
+    /// Each slot's node, and 1, as of `tick`.
+    here: List<u32>
+    pub tick: u32
+    seed: u32
+}
+
+impl Lineage {
+    fn none_yet(seed: u32) -> Lineage {
+        let mut here: List<u32> = List::with_capacity(SLOTS)
+        for _ in 0..SLOTS { here.push(1) }
+        Lineage { groups: List::empty(), nodes: List::empty(), here, tick: 0, seed }
+    }
+
+    /// The first tree, from the first who are alive.
+    fn begin(&mut self, notes: &List<Sighting>, tick: u32) {
+        // All of the first are the same, and come from the one before them.
+        for s in notes.as_slice() {
+            if s.ancestor != 0 {
+                .nodes.push(Node { parent: 0, seen: s, tick: 0, species: 0, own: 0, all: 0 })
+                break
+            }
+        }
+        let first = form_of(.nodes[0].seen)
+        let species = .found(NOTHING_BEFORE, first, 0)
+        .nodes[0].species = species
+        .sort_out(notes, tick)
+    }
+
+    /// Another, just like it.
+    fn another(&self) -> Lineage {
+        let mut groups: List<Group> = List::with_capacity(.groups.len)
+        for g in .groups.as_slice() {
+            let mut counts: List<u32> = List::with_capacity(g.counts.len + 1)
+            for n in g.counts.as_slice() { counts.push(n) }
+            groups.push(
+                Group {
+                    rank: g.rank
+                    name: "{g.name}"
+                    genus: "{g.genus}"
+                    within: g.within
+                    from: g.from
+                    form: g.form
+                    began: g.began
+                    alive: g.alive
+                    most: g.most
+                    counted_from: g.counted_from
+                    counts
+                }
+            )
+        }
+        let mut nodes: List<Node> = List::with_capacity(.nodes.len + SLOTS)
+        for node in .nodes.as_slice() { nodes.push(node) }
+        let mut here: List<u32> = List::with_capacity(SLOTS)
+        for at in .here.as_slice() { here.push(at) }
+        Lineage { groups, nodes, here, tick: .tick, seed: .seed }
+    }
+
+    /// Writes all of it.
+    mod fn save(&self, out: &mut Writing) {
+        out.put(&[.tick, .nodes.len as u32, .groups.len as u32])
+        out.put(.nodes.as_slice())
+        out.put(.here.as_slice())
+        for g in .groups.as_slice() {
+            out.put(&[g.rank as u32, g.within, g.from, g.began, g.alive, g.most, g.counted_from, g.counts.len as u32])
+            out.put(&[g.form])
+            out.put_text(&g.name)
+            out.put_text(&g.genus)
+            out.put(g.counts.as_slice())
+        }
+    }
+
+    /// What `save` wrote.
+    mod fn open(from: &mut Opening, seed: u32) -> Lineage {
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
+        let (tick, nodes, groups) = (from.number(), from.number(), from.number())
+        let mut tree = Lineage {
+            groups: List::empty()
+            nodes: from.some(nodes as usize, Node { parent: 0, seen: empty, tick: 0, species: 0, own: 0, all: 0 })
+            here: from.some(SLOTS, 0 as u32)
+            tick
+            seed
+        }
+        for _ in 0..groups {
+            let mut n = [0 as u32; 8]
+            from.get(&mut n)
+            let mut form = [form_of(empty)]
+            from.get(&mut form)
+            let name = from.text()
+            let genus = from.text()
+            tree.groups.push(
+                Group {
+                    rank: n[0] as usize
+                    name
+                    genus
+                    within: n[1]
+                    from: n[2]
+                    form: form[0]
+                    began: n[3]
+                    alive: n[4]
+                    most: n[5]
+                    counted_from: n[6]
+                    counts: from.some(n[7] as usize, 0 as u32)
+                }
+            )
+        }
+        tree
+    }
 
     /// Adds those noted to the tree, names what's new, counts everyone, and forgets who has no descendants left.
-    fn sort_out(&mut self, tick: u32) {
+    fn sort_out(&mut self, notes: &List<Sighting>, tick: u32) {
         let before = .nodes.len
         for node in .nodes.as_slice_mut() {
             node.own = 0
             node.all = 0
         }
         let mut here: List<u32> = List::with_capacity(SLOTS)
-        for s in .notes.as_slice() {
+        for s in notes.as_slice() {
             if s.ancestor == 0 {
                 here.push(0)
                 continue
@@ -463,9 +565,8 @@ impl Taxonomy {
         .ranks_of(group.from)[group.rank]
     }
 
-    /// The species of the creature in `slot`, one born since the last count being of its ancestor's.
-    pub fn species_of(&self, c: &Creature, slot: u32, tick: u32) -> u32 {
-        let at = if tick == .tick { slot } else { c.ancestor }
+    /// The species of who was in slot `at` when it was last counted.
+    fn species_at(&self, at: u32) -> u32 {
         let node = .here[at as usize].max(1) - 1
         .nodes[node as usize].species
     }

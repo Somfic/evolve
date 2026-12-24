@@ -76,7 +76,7 @@ fn short(x: f32) -> f32 = (x * 100.0).round() / 100.0
 fn as_json(p: &Portrait, wires: &[f32; 405], species: u32, tree: &Taxonomy, tick: u32) -> string {
     let mut family = ""
     for g, rank in tree.ranks_of(species) {
-        family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups.as_slice()[g as usize].name}\""
+        family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups()[g as usize].name}\""
     }
     let mut genes = ""
     for s, i in p.genome.segments {
@@ -113,7 +113,7 @@ pub fn export(
     slot: u32
 ) -> string!{
     let species = tree.species_of(&p.creature, slot, life.tick)
-    let called = tree.groups.as_slice()[species as usize].name.replace(" ", "-")
+    let called = tree.groups()[species as usize].name.replace(" ", "-")
     let name = "{small(called)}-{life.tick}-{slot}"
     io::File::write("{name}.json", as_json(p, wires, species, tree, life.tick))?
 

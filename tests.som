@@ -507,7 +507,7 @@ fn spikes_hurt_who_bites_them() {
             shape.parts[i % SEGMENTS]
         })
         gpu.fill(&mut life.creatures, (i) => {
-            let mut c = Creature { matter: 16000, energy: 8000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
+            let mut c = Creature { matter: 8000, energy: 8000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
             c.pos = vec2(500.0 + i as f32 * 1.5, 500.0)
             if i > 1 { NOBODY } else { c }
         })
@@ -701,6 +701,30 @@ fn a_plant_stands_on_its_holdfast() {
 }
 
 @test
+fn nights_are_dark_and_plants_live_through_them() {
+    let mut dark = 0
+    let mut all = 0.0
+    for tick in 0..DAY {
+        all += sun_at(tick)
+        if sun_at(tick) == 0.0 { dark += 1 }
+    }
+    assert(dark > 200 && dark < 400, "dark for {dark} ticks")
+    assert((all / DAY as f32 * 1.9 - 1.0).abs() < 0.15, "about as much light in all: {all / DAY as f32 * 1.9}")
+    // A leaf that has eaten its fill by day, all night with no light.
+    let mut leaf = Genome::luca()
+    leaf.segments[0].kind = LEAF
+    let t = leaf.grown().traits(leaf.nerves)
+    let mut c = Creature { matter: (t.weight * DENSITY) as u32, energy: (t.area * 8192.0) as u32, ..NOBODY }
+    for _ in 0..dark {
+        let grows = wants(c, t).nutrient
+        let day = lived(c, t, Got { light: 0.0, nutrient: grows, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 })
+        assert(!day.starved, "it lives till the morning")
+        c.matter = day.matter
+        c.energy = day.energy
+    }
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()
@@ -720,7 +744,7 @@ fn a_saved_world_goes_on_as_if_it_had_not_been() {
         tree.watch(&mut gpu, &a)
     }
     let path = "/tmp/evolve-test-{c::getpid()}.world"
-    save_world(&mut gpu, &a, &tree, "{path}") else e => @fail "{e}"
+    save_world(&mut gpu, &a, &mut tree, "{path}") else e => @fail "{e}"
     let (mut b, mut other) = open_world(&mut gpu, "{path}") else e => @fail "{e}"
     c::remove(path.c_str)
     for _ in 0..1000 {
@@ -731,6 +755,8 @@ fn a_saved_world_goes_on_as_if_it_had_not_been() {
     }
     assert(a.census(&mut gpu).line(1) == b.census(&mut gpu).line(1), "the same creatures")
     assert(b.census(&mut gpu).all_matter() == ALL_MATTER, "and all of the matter")
+    tree.settle()
+    other.settle()
     assert(tree.outline(SPECIES) == other.outline(SPECIES), "and the same species")
 }
 
@@ -745,22 +771,23 @@ fn groups_nest_and_keep_their_names() {
             life.step(&mut gpu)
             tree.watch(&mut gpu, &life)
         }
-        for name, g in names.as_slice() { assert(tree.groups.as_slice()[g].name == *name, "{*name} kept its name") }
+        tree.settle()
+        for name, g in names.as_slice() { assert(tree.groups()[g].name == *name, "{*name} kept its name") }
         names.clear()
-        for group in tree.groups.as_slice() { names.push("{group.name}") }
+        for group in tree.groups() { names.push("{group.name}") }
     }
     let mut inside: List<u32> = List::empty()
-    for _ in tree.groups.as_slice() { inside.push(0) }
-    for group, g in tree.groups.as_slice() {
+    for _ in tree.groups() { inside.push(0) }
+    for group, g in tree.groups() {
         if group.rank > 0 {
-            assert(tree.groups.as_slice()[group.within as usize].rank + 1 == group.rank, "{group.name} is a rank below")
+            assert(tree.groups()[group.within as usize].rank + 1 == group.rank, "{group.name} is a rank below")
             inside[group.within as usize] += group.alive
         }
-        for other, h in tree.groups.as_slice() {
+        for other, h in tree.groups() {
             assert(g == h || group.name != other.name, "{group.name} is one group")
         }
     }
-    for group, g in tree.groups.as_slice() {
+    for group, g in tree.groups() {
         if group.rank < SPECIES {
             assert(inside.as_slice()[g] == group.alive, "all of {group.name} is in what's in it")
         }
@@ -770,8 +797,9 @@ fn groups_nest_and_keep_their_names() {
         life.step(&mut gpu)
         tree.watch(&mut gpu, &life)
     }
+    tree.settle()
     let mut everyone: u32 = 0
-    for group in tree.groups.as_slice() { if group.rank == 0 { everyone += group.alive } }
+    for group in tree.groups() { if group.rank == 0 { everyone += group.alive } }
     assert(everyone == life.census(&mut gpu).alive, "everyone is in a kingdom")
 }
 
