@@ -102,9 +102,12 @@ impl Genome {
                 let at = place[p]
                 continue if at >= SEGMENTS
                 let parent = parts[at]
-                angle = angles[p] + s.angle
+                let behind = s.angle.cos() < 0.0
+                // Nothing grows from a mouth's lips: what would, grows from its back instead, to the same side.
+                let gapes = parent.kind == MOUTH
+                angle = angles[p] + (if gapes && !behind { f32::PI - s.angle } else { s.angle })
                 // The first segment has a front and a back to grow from.
-                from = if p == 0 && s.angle.cos() < 0.0 { parent.from } else { parent.to }
+                from = if gapes || p == 0 && behind { parent.from } else { parent.to }
                 twin = both[p] || s.mirror != 0
             }
             let part = Part { from, to: from + toward(angle) * s.length, radius: s.width * 0.5, kind: s.kind }

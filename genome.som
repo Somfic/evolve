@@ -34,6 +34,8 @@ pub @const DECIDING: usize = 72
 /// How often a child differs from its parent, for each of the changes a birth may make.
 @const CHANGES: u32 = 3
 @const CHANGE_CHANCE: f32 = 0.12
+/// How often a child is keener to mix genes than its parent, or less so.
+@const MIXES_CHANCE: f32 = 0.05
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
 /// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
@@ -58,12 +60,17 @@ pub struct Segment {
     pub width: f32
     /// 1 if it's grown on both sides, mirrored.
     pub mirror: u32
+    /// The same in all who have it from the same ancestor, however it has changed since: which genes of two parents go
+    /// together. 0 for the first one of all.
+    pub id: u32 = 0
 }
 
 @Copy
 pub struct Genome {
     pub segments: [Segment; 16]
     pub wires: [f32; 126]
+    /// How often its children have genes of another creature near too, 0 to 1.
+    pub mixes: f32 = 0.0
 }
 
 pub @const NOTHING: Segment = Segment { kind: 0, parent: 0, angle: 0.0, length: 0.0, width: 0.0, mirror: 0 }
@@ -127,6 +134,75 @@ impl Genome {
         all
     }
 
+    /// Where the gene `id` is; `SEGMENTS` if it has none.
+    fn place_of(&self, id: u32) -> usize {
+        for i in 0..SEGMENTS {
+            break if .segments[i].kind == EMPTY
+            if .segments[i].id == id { return i }
+        }
+        SEGMENTS
+    }
+
+    /// Whether the two are alike enough to have a child together: at least half their genes are the same ones, for the
+    /// same kinds of part.
+    pub fn suits(&self, other: &Genome) -> bool {
+        let mut shared: usize = 0
+        for i in 0..SEGMENTS {
+            let gene = .segments[i]
+            break if gene.kind == EMPTY
+            let at = other.place_of(gene.id)
+            if at < SEGMENTS { if other.segments[at].kind == gene.kind { shared += 1 } }
+        }
+        shared * 4 >= .count() + other.count()
+    }
+
+    /// The genes of two, as one. A gene that both have comes from either; one that only one has comes along half the time,
+    /// if what it grows from does.
+    pub fn mixed(&self, other: &Genome, random: &mut Random) -> Genome {
+        let mut child = *self
+        child.segments = [NOTHING; 16]
+        if random.chance(0.5) { child.mixes = other.mixes }
+        let mut count: usize = 0
+        for side in 0..2 {
+            let (from, with) = if side == 0 { (*self, *other) } else { (*other, *self) }
+            for i in 0..SEGMENTS {
+                let mut gene = from.segments[i]
+                break if gene.kind == EMPTY
+                let above = gene.parent as usize
+                let grows_from = if above < SEGMENTS { from.segments[above].id } else { 0 }
+                let at = with.place_of(gene.id)
+                let either = random.chance(0.5)
+                if at < SEGMENTS {
+                    continue if side == 1
+                    if either { gene = with.segments[at] }
+                } else { continue if !either }
+                let place = if i == 0 { 0 } else { child.place_of(grows_from) }
+                if place < SEGMENTS && count < SEGMENTS {
+                    gene.parent = place as u32
+                    child.segments[count] = gene
+                    count += 1
+                }
+            }
+        }
+        // All that one sense does comes from one of them, from the one who has the part for it if only one does. Memory comes
+        // as a whole: what one remembers means nothing to the other's brain.
+        let coins = random.next_u32()
+        let sees = other.has(EYE)
+        let feels = other.has(FEELER)
+        let one_sees = .has(EYE) != sees
+        let one_feels = .has(FEELER) != feels
+        for i in 0..WIRES {
+            let from = if i < DECIDING { i / MEMORY } else { (i - DECIDING) / DECISIONS }
+            let by = organ(from)
+            let coin = if i < DECIDING || from >= SENSES { SENSES } else { from }
+            let its = if by == EYE && one_sees { sees } else if by == FEELER && one_feels { feels } else {
+                (coins >> coin as u32 & 1) == 1
+            }
+            if its { child.wires[i] = other.wires[i] }
+        }
+        child
+    }
+
     /// A child's genome: mostly the same, now and then changed a little.
     pub fn mutated(&self, random: &mut Random) -> Genome {
         let mut child = *self
@@ -145,6 +221,7 @@ impl Genome {
                 }
             }
         }
+        if random.chance(MIXES_CHANCE) { child.mixes = (child.mixes + random.next() - 0.5).clamp(0.0, 1.0) }
         // Nerves from a part that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
         let sees = .has(EYE) && child.has(EYE)
         let feels = .has(FEELER) && child.has(FEELER)
@@ -214,6 +291,8 @@ impl Genome {
             // A copy of it, grown from it: how bodies come to have more parts, each then free to change.
             if count < SEGMENTS {
                 part.parent = at as u32
+                // Never 0, the first gene's.
+                part.id = (pick *% 2654435761 ^ place) | 1
                 part.angle = (a - 0.5) * 2.0 * f32::PI
                 part.mirror = if b < 0.3 { 1 } else { 0 }
                 if (pick >> 12) % 100 < BUDS {

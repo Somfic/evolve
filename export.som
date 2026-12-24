@@ -67,7 +67,7 @@ fn as_json(p: &Portrait, species: u32, tree: &Taxonomy, tick: u32) -> string {
         brain = "{brain}{if to == 0 { "" } else { ",\n" }}    \"{decided(to)}\": {{ {wires} }}"
     }
     let diet = p.diet()
-    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
+    "{{\n  \"family\": {{\n{family}\n  }},\n  \"way_of_life\": \"{p.name()}\",\n  \"tick\": {tick},\n  \"age\": {tick - p.creature.born},\n  \"generation\": {p.creature.generation},\n  \"parents\": {if p.creature.other != 0 { 2 } else { 1 }},\n  \"mixes_genes\": {short(p.genome.mixes)},\n  \"diet\": {{ \"light\": {short(diet.x)}, \"dead\": {short(diet.y)}, \"living\": {short(diet.z)} }},\n  \"genes\": [\n{genes}\n  ],\n  \"body\": [\n{body}\n  ],\n  \"brain\": {{\n{brain}\n  }}\n}}\n"
 }
 
 /// Writes the creature in `slot` to a `.json` and a `.png` of one name, which it gives.

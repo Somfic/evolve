@@ -26,6 +26,8 @@ pub struct Seen {
     pub perceived: Perceived
     /// Seconds, for what moves while the world stands still.
     pub time: f32
+    /// Whether to show how strongly the water is stirred by who swims.
+    pub wakes: bool
 }
 
 impl Seen {
@@ -45,6 +47,7 @@ impl Seen {
         heading: 0.0
         perceived: UNAWARE
         time: 0.0
+        wakes: true
     }
 }
 
@@ -150,6 +153,10 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
         + vec3(0.12, 0.07, 0.03) * amount(&seen.detritus, pos)
         + vec3(0.0, 0.03, 0.06) * amount(&seen.nutrient, pos)
     if seen.followed != 0 { colour = colour + aware(seen, pos, pixel) }
+    // From far off the rings would be thinner than a pixel.
+    if seen.wakes && pixel < 0.3 {
+        colour = colour + vec3(0.20, 0.34, 0.46) * (stirred(seen, pos) * 2.0).min(0.8) * (1.0 - pixel / 0.3)
+    }
     for dy in 0..3 {
         for dx in 0..3 {
             let square = square(pos, dx - 1, dy - 1)
@@ -182,6 +189,27 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
     let p = seen.perceived
     colour = colour.mix(FELT, 0.9 * gaze(seen, pos, pixel, p.felt, FEELER))
     colour.mix(NOTICED, 0.9 * gaze(seen, pos, pixel, p.seen, EYE))
+}
+
+/// How much the water at `pos` is stirred by those who swim near it, as a feeler would feel it, in rings that run outward.
+fn stirred(seen: &Seen, pos: Vec2) -> f32 {
+    let mut sum = 0.0
+    for dy in 0..3 {
+        for dx in 0..3 {
+            let square = square(pos, dx - 1, dy - 1)
+            for n in (seen.starts.clamped(square))..(seen.starts.clamped(square + 1)) {
+                let it = seen.near.clamped(n as usize)
+                continue if it.wake <= 0.02
+                let c = seen.creatures.clamped(it.slot as usize)
+                let far = way_to(c.pos - c.moved * seen.behind, pos).length
+                // All that is sure to be in the squares looked at.
+                continue if far >= 8.0
+                let ring = (far * 2.4 - seen.time * 5.0 + it.slot as f32).sin() * 0.5 + 0.5
+                sum += it.wake / far.max(1.0) * (1.0 - far / 8.0) * ring * ring
+            }
+        }
+    }
+    sum
 }
 
 /// Saves the part of the sea `across` wide round `middle`.
@@ -284,12 +312,14 @@ pub fn watch() {
     // The panels as they last were, and whether the button went down on one.
     let mut answer = Answer::none_yet()
     let mut on_panels = false
+    let mut wakes = true
     let mut dragged_by: f32 = 0.0
     while window.frame() {
         gpu.frame(&window)
         if window.pressed(sdl::Key::Space) { paused = !paused }
         if window.pressed(sdl::Key::Escape) { break }
         if window.pressed(sdl::Key::L) { legend = !legend }
+        if window.pressed(sdl::Key::W) { wakes = !wakes }
         if window.pressed(sdl::Key::T) { view.open = !view.open }
         if window.pressed(sdl::Key::S) {
             let path = "seed{seed}-tick{life.tick}.world"
@@ -350,10 +380,11 @@ pub fn watch() {
         let (middle, pixel) = (camera.middle, camera.pixel(size))
         let ring = if followed { followed + 1 } else { 0 }
         let mut seen = Seen::of(&life, behind, ring)
+        seen.wakes = wakes
+        seen.time = (window.time() % 1000.0) as f32
         // Only what has a brain to tell has senses.
         if followed && last.thinks {
             seen.from = middle
-            seen.time = (window.time() % 1000.0) as f32
             seen.heading = last.creature.heading - last.creature.spun * behind
             seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
             if seen.perceived.felt != 0 {

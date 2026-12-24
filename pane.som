@@ -99,7 +99,11 @@ impl Portrait {
         } else { "It swims, but blind: it has no eyes." }
         let wary = if .traits.feeler > 0.0 { " It feels others swim near." } else { "" }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
-        "{food} {way}{wary}{guard}"
+        let mixes = .genome.mixes
+        let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
+            " Of its children, {(mixes * 100.0).round()}% have genes of one like it near too, if there is one."
+        }
+        "{food} {way}{wary}{guard}{mixing}"
     }
 
     /// What it's doing this moment.
@@ -465,7 +469,7 @@ fn legend(ctx: Ctx, specimens: &Specimens, tallest: f32) -> (CuiRect, bool) {
         "Controls"
         13.0
         FAINT
-        "Click a creature to follow it. Drag to move, scroll to zoom. 1 to 4 set the speed, 1 is slow motion. Space pauses, R starts a new world, S saves this one, T shows the family tree, L hides this."
+        "Click a creature to follow it. Drag to move, scroll to zoom. 1 to 4 set the speed, 1 is slow motion. Space pauses, R starts a new world, S saves this one, T shows the family tree, W hides the rings that swimmers make in the water, L hides this."
     )
     cui_box_end(ctx)
     (at, closed)
@@ -508,7 +512,12 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     cui_separator(ctx)
     family(ctx, tree, species)
     cui_separator(ctx)
-    say(ctx, "{tick - p.creature.born} ticks old, {p.creature.generation} generations from the first cell", 12.0, FAINT)
+    say(
+        ctx
+        "{tick - p.creature.born} ticks old, {p.creature.generation} generations from the first cell, {if p.creature.other != 0 { "born of two" } else { "born of one" }}"
+        12.0
+        FAINT
+    )
     cui_box_end(ctx)
     (at, export)
 }
