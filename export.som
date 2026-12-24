@@ -4,7 +4,7 @@ use som::gpu
 use som::io
 use wgpu
 
-@const KIND_NAMES: [string; 12] = [
+@const KIND_NAMES: [string; 14] = [
     "none"
     "leaf"
     "absorber"
@@ -17,9 +17,11 @@ use wgpu
     "gill"
     "fin"
     "brain"
+    "spike"
+    "float"
 ]
 /// What a brain hears, in the order of its wires: senses, before its cells.
-@const HEARD: [string; 14] = [
+@const HEARD: [string; 15] = [
     "always"
     "energy"
     "light"
@@ -34,9 +36,10 @@ use wgpu
     "how big what it sees is"
     "how strongly it feels a swimmer"
     "the swimmer it feels being to its right"
+    "how spiky what it sees is"
 ]
 /// The same in a word or two.
-@const HEARD_SHORT: [string; 14] = [
+@const HEARD_SHORT: [string; 15] = [
     "always on"
     "energy"
     "light"
@@ -51,6 +54,7 @@ use wgpu
     "sees big"
     "feels one"
     "feels right"
+    "sees spiky"
 ]
 @const DECIDED: [string; 3] = ["push right", "push left", "bite"]
 
@@ -60,7 +64,7 @@ pub fn heard_short(from: usize) -> string = "{HEARD_SHORT[from]}"
 pub fn decided(to: usize) -> string = if to < DECISIONS { "{DECIDED[to]}" } else { "cell {to - DECISIONS + 1}" }
 
 /// The wire from what's `heard` to what's `decided`.
-pub fn wire_of(wires: &[f32; 390], from: usize, to: usize) -> f32 {
+pub fn wire_of(wires: &[f32; 405], from: usize, to: usize) -> f32 {
     wires[if to < DECISIONS { deciding(from, to) } else { remembering(from, to - DECISIONS) }]
 }
 
@@ -68,7 +72,7 @@ pub fn wire_of(wires: &[f32; 390], from: usize, to: usize) -> f32 {
 fn short(x: f32) -> f32 = (x * 100.0).round() / 100.0
 
 /// Everything about `p`, as JSON. No name has a quote in it.
-fn as_json(p: &Portrait, wires: &[f32; 390], species: u32, tree: &Taxonomy, tick: u32) -> string {
+fn as_json(p: &Portrait, wires: &[f32; 405], species: u32, tree: &Taxonomy, tick: u32) -> string {
     let mut family = ""
     for g, rank in tree.ranks_of(species) {
         family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups.as_slice()[g as usize].name}\""
@@ -104,7 +108,7 @@ pub fn export(
     life: &Life
     tree: &Taxonomy
     p: &Portrait
-    wires: &[f32; 390]
+    wires: &[f32; 405]
     slot: u32
 ) -> string!{
     let species = tree.species_of(&p.creature, slot, life.tick)

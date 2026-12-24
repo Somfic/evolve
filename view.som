@@ -17,6 +17,8 @@ pub struct Seen {
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
     pub oxygen: gpu::Buffer<u32>
+    pub places: gpu::Buffer<Place>
+    pub flows: gpu::Buffer<Vec2>
     pub tick: u32
     pub behind: f32
     /// The creature being followed, and 1; 0 for none.
@@ -42,6 +44,8 @@ impl Seen {
         nutrient: life.water.nutrient.plain()
         detritus: life.water.detritus.plain()
         oxygen: life.water.oxygen.plain()
+        places: life.water.places
+        flows: life.water.flows
         tick: life.tick
         behind
         followed
@@ -147,14 +151,74 @@ fn gaze(seen: &Seen, pos: Vec2, pixel: f32, target: u32, by: u32) -> f32 {
 }
 
 /// The colour at `at` in the sea, a pixel being `pixel` wide there.
+/// Streaks in the water at `pos`, 0 to 1: specks smeared out along the way it flows there, by following it a little up and
+/// down. What counts most of that way runs along it, so that they're seen to move.
+fn streaks(seen: &Seen, pos: Vec2) -> f32 {
+    let mut sum = 0.0
+    let mut all = 0.0
+    for side in 0..2 {
+        let step = if side == 0 { 2.4 } else { -2.4 }
+        let mut at = pos
+        for k in 0..5 {
+            let flow = flow_near(&seen.flows, wrapped(at))
+            at = at + flow * (step / flow.length.max(0.0001))
+            let far = (k as f32 + 1.0) * step
+            let much = (1.0 - far.abs() / 14.4) * (0.55 + 0.45 * (far * 0.45 + seen.time * 4.0).cos())
+            sum += grain(at * 0.55, 53) * much
+            all += much
+        }
+    }
+    (sum / all.max(0.001)).smoothstep(0.52, 0.78)
+}
+
 pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
-    let pos = wrapped(at)
-    let light = light_at(pos, seen.tick)
-    let mut colour = vec3(0.01, 0.03, 0.07)
+    if at.y > SIZE { return vec3(0.035, 0.032, 0.036) }
+    let swell = 1.6 * (at.x * f32::PI * 2.0 / SIZE * 24.0 + seen.time * 0.8).sin()
+        + 0.8 * (at.x * f32::PI * 2.0 / SIZE * 61.0 - seen.time * 1.3).sin()
+    // The air over it, and the white line where they meet.
+    let dry = at.y < swell - 1.0
+    let sky = vec3(0.30, 0.44, 0.56).mix(vec3(0.10, 0.17, 0.27), (-at.y / 160.0).clamp(0.0, 1.0))
+    let sky = sky.mix(vec3(0.80, 0.90, 0.95), 1.0 - (swell - 1.0 - at.y).smoothstep(0.0, 1.0 + pixel * 1.5))
+    // Nothing reaches further out of the water than a body does.
+    if dry && at.y < -REACH - 2.0 { return sky }
+    // A wave may stand higher than the sea reaches: what is there is what there is there, not the top of the sea drawn out.
+    let pos = vec2(wrapped(at).x, at.y)
+    let place = place_at(&seen.places, pos)
+    let light = light_at(place, pos, seen.tick)
+    let mut colour = vec3(0.01, 0.03, 0.07) * (1.0 - 0.75 * place.depth)
+        + vec3(0.02, 0.07, 0.10) * place.light.min(1.0) * place.depth.min(0.02) * 50.0
         + vec3(0.02, 0.09, 0.13) * light
         + vec3(0.12, 0.07, 0.03) * amount(&seen.detritus, pos)
         + vec3(0.0, 0.03, 0.06) * amount(&seen.nutrient, pos)
         + vec3(0.0, 0.05, 0.045) * amount(&seen.oxygen, pos)
+    if place.depth > 0.0 && pixel < 1.4 {
+        // What's dead comes down like snow, the thicker the more there is.
+        let fall = vec2(pos.x + 2.0 * (pos.y * 0.05 + seen.time * 0.3).sin(), pos.y - seen.time * 3.0)
+        let flake = grain(fall * 0.9, 59).smoothstep(0.86, 0.97)
+            * amount(&seen.detritus, pos)
+            * place.rock.smoothstep(0.0, 7.0)
+        colour = colour + vec3(0.30, 0.25, 0.18) * (flake * (1.0 - pixel.smoothstep(0.3, 1.4)))
+    }
+    // Streaks run along where it flows fast.
+    let speed = if place.rush < 0.02 { 0.0 } else { flow_near(&seen.flows, pos).length }
+    if speed > 0.05 && pixel < 1.4 {
+        colour = colour
+            + vec3(0.09, 0.15, 0.18)
+                * (streaks(seen, pos) * (speed * 4.0).min(1.0) * (1.0 - pixel.smoothstep(0.6, 1.4)))
+    }
+    if place.rock < 1.5 + pixel { colour = rock_look(seen, pos, place, pixel, colour) }
+    if place.depth > 0.0 && place.rock < 4.0 && place.rock > -1.5 {
+        // It lies where it lands, the thicker the more there is, and only on what faces up.
+        let out = way_out(&seen.places, pos)
+        let thick = 3.5
+            * amount(&seen.detritus, pos + out * 3.0)
+            * (-out.y).smoothstep(0.35, 0.8)
+            * (0.7 + 0.6 * grain(pos * 0.5, 61))
+        let on = 1.0 - place.rock.smoothstep(thick - 0.4 - pixel, thick)
+        let mud = vec3(0.27, 0.19, 0.12) * (0.75 + 0.5 * grain(pos * 2.6, 67))
+        colour = colour.mix(mud, on * thick.smoothstep(0.2, 0.8) * place.rock.smoothstep(-1.5, -0.5))
+    }
+    if dry { colour = sky }
     if seen.followed != 0 { colour = colour + aware(seen, pos, pixel) }
     // From far off the rings would be thinner than a pixel.
     if seen.wakes && pixel < 0.3 {
@@ -215,6 +279,22 @@ fn stirred(seen: &Seen, pos: Vec2) -> f32 {
     sum
 }
 
+/// `water` with the rock over it that's at `pos`, lit from the top left like the creatures, and overgrown where it's light.
+fn rock_look(seen: &Seen, pos: Vec2, place: Place, pixel: f32, water: Vec3) -> Vec3 {
+    let out = way_out(&seen.places, pos)
+    let rough = grain(pos * 0.45, 41) * 0.6 + grain(pos * 1.7, 43) * 0.4
+    let crack = (grain(pos * 0.22, 47) - 0.5).abs().smoothstep(0.0, 0.05)
+    let inside = -place.rock
+    // Rounded at its edge, flat on top.
+    let slope = 1.0 - inside.smoothstep(0.0, 3.5)
+    let lit = 0.55 + 0.55 * slope * out.dot(vec2(-0.63, -0.77)) + 0.35 * (rough - 0.5)
+    let bright = 0.75 + 0.75 * place.light.min(1.0)
+    let stone = vec3(0.27, 0.25, 0.27).mix(vec3(0.16, 0.24, 0.17), (rough * place.light).smoothstep(0.35, 0.9) * 0.7)
+    let stone = stone * (lit.max(0.12) * bright * (0.72 + 0.28 * crack))
+    let shade = water * (1.0 - 0.45 * (1.0 - place.rock.smoothstep(0.0, 1.5)))
+    shade.mix(stone, inside.smoothstep(pixel * -0.5, pixel * 0.5))
+}
+
 /// Saves the part of the sea `across` wide round `middle`.
 pub fn save(gpu: &mut wgpu::Gpu, life: &Life, middle: Vec2, across: f32, path: string) {
     let side: usize = 1024
@@ -225,6 +305,9 @@ pub fn save(gpu: &mut wgpu::Gpu, life: &Life, middle: Vec2, across: f32, path: s
     picture.save_png(gpu, path) else e => println("couldn't save {path}: {e}")
 }
 
+/// How much more than the sea is in sight when all of it is: a bit of air, and of the ground.
+@const MARGIN: f32 = 1.08
+
 /// Which part of the sea the window shows: `across` wide, round `middle`.
 @Copy
 pub struct Camera {
@@ -233,7 +316,11 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn whole() -> Camera = Camera { middle: vec2(SIZE * 0.5), across: SIZE }
+    /// All of the sea, once `moved` knows how much that takes.
+    pub fn whole() -> Camera = Camera { middle: vec2(SIZE * 0.5), across: SIZE * 100.0 }
+
+    /// How much of the sea a window has to show across for all of it to be in sight.
+    fn widest(size: Vec2) -> f32 = SIZE * MARGIN * (size.x / size.y).max(1.0)
 
     /// How wide a pixel is in the sea, in a window `size` pixels big.
     pub fn pixel(&self, size: Vec2) -> f32 = .across / size.x.max(1.0)
@@ -245,10 +332,11 @@ impl Camera {
     /// window has no size for a frame while it's being resized, and there's nothing to move by then.
     pub fn moved(self, size: Vec2, mouse: Vec2, wheel: f32, dragged: Vec2) -> Camera {
         if size.x < 1.0 || size.y < 1.0 { return self }
-        let across = (.across * (-wheel * 0.15).exp()).clamp(16.0, SIZE)
+        let was = .across.min(Camera::widest(size))
+        let across = (was * (-wheel * 0.15).exp()).clamp(16.0, Camera::widest(size))
         // What's under the mouse stays there.
         let from_middle = (mouse - vec2(0.5)) * vec2(1.0, size.y / size.x)
-        let after = Camera { middle: .middle + from_middle * (.across - across), across }
+        let after = Camera { middle: .middle + from_middle * (was - across), across }
         Camera { middle: wrapped(after.middle - dragged * after.pixel(size)), across }
     }
 }
@@ -310,7 +398,7 @@ pub fn watch() {
     let mut followed: u32? = none
     let mut last = NO_PORTRAIT
     // Its nerves, and whose they are.
-    let mut wires = [0.0; 390]
+    let mut wires = [0.0; 405]
     let mut wired: (u32, u32) = (0, 0)
     let mut sensing: gpu::Buffer<Perceived> = gpu.buffer(1)
     let mut noticed = NO_PORTRAIT

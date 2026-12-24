@@ -11,7 +11,7 @@ CLI from `~/som` (`SOM_HOME`), built first if it changed.
 - `EVOLVE_SAVE=old.world` keeps the world it ends with, S in the window saves too, and `EVOLVE_LOAD=old.world just run` goes on
   from one: try a change of the rules on a grown world. A file from before `Creature`, `Genome` or `Act` changed is refused.
 - Export, under a followed creature's name, writes its picture and JSON to the folder the program runs in.
-- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing: what a trait does without its use is the control
+- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing, with `EVOLVE_PLAIN=1` the sea has no regions or rocks: what a trait does without its use is the control
   for whether it's selected.
 - `just test` runs the tests, those of the packages it uses too; `just test . --filter matter` only some.
 
@@ -24,7 +24,7 @@ CLI from `~/som` (`SOM_HOME`), built first if it changed.
 
 ## Where things are
 `genome.som` what's inherited and how it mutates; `body.som` a genome grown into parts, and what they can do; `mind.som`
-senses and brain; `world.som` water, light and currents; `life.som` creatures and the tick (everyone asks, then everyone
+senses and brain; `world.som` water, light and currents, and the sea's regions and rocks (worked out once, from the seed); `life.som` creatures and the tick (everyone asks, then everyone
 gets a share); `view.som` the sea and the window (1 to 4 speeds, click to follow, and see what it senses);
 `creature.som` how a creature is drawn (looks only: a muscle's wave isn't simulated, just how hard it pushes);
 `taxonomy.som` who descends from whom, and species up to kingdoms from that (it only watches, every `ERA`); `names.som` their

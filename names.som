@@ -1,7 +1,7 @@
 //! Names for species and the groups they're in, that say what a body is like: a small one of three leaves is a `Microtrifrond`.
 //! Only words: nothing in the world goes by them.
 
-@const KIND_WORDS: [string; 11] = [
+@const KIND_WORDS: [string; 13] = [
     "leaf"
     "absorber"
     "mouth"
@@ -13,13 +13,15 @@
     "gill"
     "fin"
     "brain"
+    "spike"
+    "float"
 ]
 
 /// How a body is built, as far as names and kinship go by it: what part of its area is each kind, and so on.
 @Copy
 pub struct Form {
     /// From `LEAF` on, together 1.
-    pub shares: [f32; 11]
+    pub shares: [f32; 13]
     /// Its area, as a power of 2.
     pub size: f32
     pub parts: f32
@@ -61,7 +63,7 @@ impl Form {
     pub fn words(&self) -> string {
         let mut left = .shares
         let mut text = ""
-        for _ in 0..11 {
+        for _ in 0..13 {
             let mut most = 0.0
             let mut at: usize = 0
             for share, i in left {
@@ -71,7 +73,7 @@ impl Form {
                 }
             }
             break if most <= 0.0
-            if at < 11 { left[at] = 0.0 }
+            if at < 13 { left[at] = 0.0 }
             let word = KIND_WORDS.get_ref(at) else break
             text = if text.len == 0 { "{*word}" } else { "{text}, {*word}" }
         }
@@ -134,7 +136,9 @@ fn nouns(kind: usize) -> string = match kind {
     8 => "feeler bristle whisker antenna"
     9 => "gill plume comb fringe"
     10 => "fin flipper sail wing"
-    _ => "brain thinker mind sage"
+    11 => "brain thinker mind sage"
+    12 => "spike thorn quill urchin"
+    _ => "float bladder bubble balloon"
 }
 
 /// What there's second most of, before a noun.
@@ -149,7 +153,9 @@ fn also(kind: usize) -> string = match kind {
     8 => "feeler"
     9 => "gill"
     10 => "fin"
-    _ => "brain"
+    11 => "brain"
+    12 => "spike"
+    _ => "float"
 }
 
 fn count_word(form: &Form) -> string {
@@ -215,7 +221,7 @@ pub fn round_genus(rank: usize, genus: string) -> string = if rank == 4 { "{genu
 /// What tells a species from the one it came from, as an adjective.
 pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut Random, taken: F) -> string {
     let mut words = ""
-    for kind in 1..12 {
+    for kind in 1..14 {
         let now = form.shares.get(kind - 1) else 0.0
         let then = before.shares.get(kind - 1) else 0.0
         if now > then + 0.12 || now > 0.0 && then == 0.0 {
@@ -230,7 +236,9 @@ pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut 
                 8 => "Wary Whiskered Nervous"
                 9 => "Airy Breezy Puffing"
                 10 => "Gliding Steady Sleek"
-                _ => "Clever Cunning Wise"
+                11 => "Clever Cunning Wise"
+                12 => "Prickly Thorny Barbed"
+                _ => "Buoyant Bobbing Floating"
             }
             words = "{words} {gained}"
         }
@@ -259,7 +267,7 @@ pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut 
 fn names_say_what_a_body_is_like() {
     let mut random = Random::new(1)
     let form = Form {
-        shares: [0.6, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        shares: [0.6, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         size: 0.0
         parts: 3.0
         paired: 0.0

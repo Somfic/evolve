@@ -14,12 +14,12 @@ fn run(life: &mut Life, gpu: &mut wgpu::Gpu, ticks: u32) {
 @Copy
 struct Heir {
     genome: Genome
-    wires: [f32; 390]
+    wires: [f32; 405]
 }
 
 impl Heir {
     fn first() -> Heir {
-        let mut wires = [0.0; 390]
+        let mut wires = [0.0; 405]
         for k in 0..WIRES { wires[k] = first_wire(k) }
         Heir { genome: Genome::luca(), wires }
     }
@@ -131,11 +131,14 @@ fn shares_never_come_to_more_than_there_is() {
 
 @test
 fn a_window_with_no_size_leaves_the_camera_where_it_was() {
-    let start = Camera::whole()
+    let start = Camera { middle: vec2(SIZE * 0.5), across: SIZE }
     for size in [vec2(0.0, 800.0), vec2(1280.0, 0.0), vec2(0.0, 0.0)] {
         let after = start.moved(size, vec2(0.3, 0.7), 1.0, vec2(5.0, 5.0))
         assert(after.middle == start.middle && after.across == start.across, "nothing moved")
     }
+    let whole = Camera::whole().moved(vec2(1280.0, 800.0), vec2(0.1, 0.2), 0.0, vec2(0.0))
+    assert((whole.across * 800.0 / 1280.0 / SIZE - 1.08).abs() < 0.01, "all of it fits, top to bottom")
+    assert((whole.middle - vec2(SIZE * 0.5)).length < 0.01, "and it's in the middle")
     let zoomed = start.moved(vec2(1280.0, 800.0), vec2(0.25, 0.75), 2.0, vec2(0.0))
     assert(zoomed.across < start.across, "the wheel zooms in")
     // The place under the mouse is where it was.
@@ -243,7 +246,7 @@ fn a_feeler_feels_swimmers_and_not_drifters() {
     let feeler = Segment { kind: FEELER, parent: 0, angle: 0.0, length: 2.0, width: 0.15, mirror: 0 }
     let whip = Segment { kind: WHIP, parent: 0, angle: f32::PI, length: 3.0, width: 0.06, mirror: 0 }
     for swims in [false, true] {
-        let mut life = Life::new(&mut gpu, 3)
+        let mut life = Life::new(&mut gpu, 3, Rules { places: false })
         let mut genome = if swims { cell_with(&[feeler, whip]) } else { cell_with(&[feeler]) }
         // Something small is hardly felt, and so is something not yet grown.
         genome.segments[0].length = 3.0
@@ -415,7 +418,7 @@ fn leaves_fill_the_sea_with_oxygen() {
 fn eyes_stay_on_one_of_two() {
     let mut gpu = wgpu::Gpu::headless()
     let eye = Segment { kind: EYE, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
-    let mut life = Life::new(&mut gpu, 3)
+    let mut life = Life::new(&mut gpu, 3, Rules { places: false })
     let body = gpu.upload(&[cell_with(&[eye])])
     gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
     gpu.fill(&mut life.traits, (_i) => body.clamped(0).grown().traits(0.0))
@@ -461,13 +464,13 @@ fn a_brain_has_as_many_cells_as_it_has_room_for() {
 
 @test
 fn a_cell_remembers_and_a_reflex_does_not() {
-    let mut wires: [f32; 390] = [0.0; 390]
+    let mut wires: [f32; 405] = [0.0; 405]
     // It hears pain, and itself, and pushes right.
     wires[remembering(7, 0)] = 1.0
     wires[remembering(SENSES, 0)] = 0.9
     wires[deciding(SENSES, 0)] = 1.0
     wires[deciding(7, 1)] = 1.0
-    let mut hurt = Senses { values: [0.0; 14] }
+    let mut hurt = Senses { values: [0.0; 15] }
     let calm = hurt
     hurt.values[7] = 1.0
     let first = think(&wires, 0, hurt, [0.0; 12], 1)
@@ -485,6 +488,121 @@ fn pointing_at_a_brain_finds_its_places() {
     for cell in 0..MEMORY {
         assert((place_under(kept_at(cell), MEMORY) else 99) == SENSES + cell, "cell {cell}")
         assert(place_under(kept_at(cell), 0) == none, "but not one it lacks")
+    }
+}
+
+@test
+fn spikes_hurt_who_bites_them() {
+    let mut gpu = wgpu::Gpu::headless()
+    let biter = cell_with(&[Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }])
+    let spike = Segment { kind: SPIKE, parent: 0, angle: 0.0, length: 1.0, width: 0.3, mirror: 0 }
+    let mut hurt = [0.0; 2]
+    for spiky, k in [cell_with(&[]), cell_with(&[spike])] {
+        let mut life = Life::new(&mut gpu, 3, Rules { places: false })
+        let bodies = gpu.upload(&[biter, spiky])
+        gpu.fill(&mut life.genomes, (i) => bodies.clamped(i))
+        gpu.fill(&mut life.traits, (i) => bodies.clamped(i).grown().traits(0.0))
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = bodies.clamped(i / SEGMENTS).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        gpu.fill(&mut life.creatures, (i) => {
+            let mut c = Creature { matter: 16000, energy: 8000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
+            c.pos = vec2(500.0 + i as f32 * 1.5, 500.0)
+            if i > 1 { NOBODY } else { c }
+        })
+        life.find(&mut gpu)
+        life.step(&mut gpu)
+        let mut after = [NOBODY; 2]
+        let from = life.creatures
+        let mut two: gpu::Buffer<Creature> = gpu.buffer(2)
+        gpu.fill(&mut two, (i) => from.clamped(i))
+        gpu.read(&two, &mut after)
+        assert(after[1].hurt > 0.0, "it bites")
+        hurt[k] = after[0].hurt
+    }
+    assert(hurt[0] == 0.0 && hurt[1] > 0.0, "and is hurt only by spikes: {hurt[0]}, {hurt[1]}")
+}
+
+@test
+fn creatures_keep_apart() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 3, Rules { places: false })
+    let body = gpu.upload(&[Genome::luca()])
+    // Forty in one spot, with food enough for all.
+    gpu.fill(&mut life.creatures, (i) => {
+        let c = Creature {
+            pos: vec2(500.0, 500.0)
+            matter: 12000
+            energy: 12000
+            born: 0
+            parent: 9
+            parent_born: 99
+            ..NOBODY
+        }
+        if i < 40 { c } else { NOBODY }
+    })
+    life.find(&mut gpu)
+    run(&mut life, &mut gpu, 150)
+    let (creatures, traits) = (life.creatures, life.traits)
+    let mut close: gpu::Atomic<u32> = gpu.atomics(2)
+    gpu.clear(&mut close)
+    gpu.each(40, (i) => {
+        let a = creatures.clamped(i)
+        if a.matter > 0 && close.len > 1 {
+            close.add(0, 1)
+            for j in 0..40 {
+                let b = creatures.clamped(j)
+                let room = (room_of(a, traits.clamped(i)) + room_of(b, traits.clamped(j))) * 0.5
+                if j != i && b.matter > 0 && way_to(a.pos, b.pos).length < room { close.add(1, 1) }
+            }
+        }
+    })
+    let mut n = [0 as u32; 2]
+    gpu.read(&close.plain(), &mut n)
+    assert(n[0] > 30, "most are alive: {n[0]}")
+    assert(n[1] < 6, "and hardly any half inside another: {n[1]}")
+}
+
+@test
+fn the_sea_wraps_at_its_sides_only() {
+    assert(way_to(vec2(1020.0, 10.0), vec2(4.0, 10.0)).x == 8.0, "the short way round")
+    assert(way_to(vec2(5.0, 10.0), vec2(5.0, 1020.0)).y == 1010.0, "but not from the surface to the bottom")
+    assert(wrapped(vec2(-4.0, -4.0)).x == 1020.0 && wrapped(vec2(-4.0, -4.0)).y == 0.0, "nothing leaves it upward")
+}
+
+@test
+fn the_sea_has_places_and_nobody_is_in_the_rocks() {
+    let mut gpu = wgpu::Gpu::headless()
+    for seed in 1..4 {
+        let mut life = Life::new(&mut gpu, seed)
+        let places = life.water.places
+        let mut counts: gpu::Atomic<u32> = gpu.atomics(8)
+        gpu.clear(&mut counts)
+        gpu.each(CELLS, (i) => {
+            let pos = vec2((i % FIELD) as f32 + 0.5, (i / FIELD) as f32 + 0.5) * CELL
+            let p = place_at(&places, pos)
+            let kind: usize = if p.rock < 0.0 { 0 } else if p.cave > 0.5 { 1 } else if p.reef > 0.5 {
+                2
+            } else if p.rush > 0.1 { 3 } else if p.light > 0.5 { 4 } else { 5 }
+            if kind < counts.len { counts.add(kind, 1) }
+        })
+        let mut n = [0 as u32; 8]
+        gpu.read(&counts.plain(), &mut n)
+        for kind in 0..6 { assert(n[kind] > CELLS as u32 / 200, "seed {seed} has {n[kind]} cells of kind {kind}") }
+        assert(n[0] < CELLS as u32 * 3 / 5, "and isn't mostly rock: {n[0]}")
+        run(&mut life, &mut gpu, 2000)
+        let (creatures, places) = (life.creatures, life.water.places)
+        gpu.clear(&mut counts)
+        gpu.each(SLOTS, (i) => {
+            let c = creatures.clamped(i)
+            if c.matter > 0 && counts.len > 1 {
+                counts.add(0, 1)
+                if place_at(&places, c.pos).rock < -0.5 { counts.add(1, 1) }
+            }
+        })
+        gpu.read(&counts.plain(), &mut n)
+        assert(n[1] * 50 < n[0], "{n[1]} of {n[0]} are in the rocks")
     }
 }
 

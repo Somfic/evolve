@@ -5,10 +5,10 @@ use som::gpu
 use wgpu
 
 @const WIDE: usize = 320
-@const HIGH: usize = 504
+@const HIGH: usize = 540
 /// The picture is this big in the panel, in points, and each thing heard has a row this high.
 pub @const BRAIN_WIDE: f32 = 160.0
-pub @const BRAIN_HIGH: f32 = 252.0
+pub @const BRAIN_HIGH: f32 = 270.0
 pub @const HEARD_ROW: f32 = 18.0
 
 /// A nerve from one place to another: `signal` is what goes along it now, urging on above 0 and holding back below, and
@@ -34,7 +34,7 @@ struct Knot {
 /// How clearly what has nothing to do with the place pointed at is drawn.
 @const FADED: f32 = 0.10
 
-@const NERVES: usize = 390
+@const NERVES: usize = 405
 @const KNOTS: usize = 32
 /// No place in particular.
 @const NOWHERE: usize = 1000
@@ -78,7 +78,7 @@ impl BrainView {
         &mut self
         gpu: &mut wgpu::Gpu
         p: &Portrait
-        wires: &[f32; 390]
+        wires: &[f32; 405]
         senses: Senses
         time: f32
         pointed: usize?
@@ -86,7 +86,7 @@ impl BrainView {
         let one = pointed else NOWHERE
         let clear = (from: usize, to: usize) => if one == NOWHERE || from == one || to == one { 1.0 } else { FADED }
         // Whether a place has a nerve to or from the one pointed at.
-        let mut met = [one == NOWHERE; 29]
+        let mut met = [one == NOWHERE; 30]
         if one < met.len { met[one] = true }
         for from in 0..HEARS {
             for to in 0..MEMORY {

@@ -3,7 +3,7 @@ use som::gpu
 
 /// What a brain is told, each about -1 to 1. What's seen is 0 when nothing is.
 @Copy
-pub struct Senses { pub values: [f32; 14] }
+pub struct Senses { pub values: [f32; 15] }
 
 /// What a creature does this tick, and what its brain keeps for the next.
 @Copy
@@ -31,7 +31,7 @@ impl Nerves for gpu::Buffer<f32> {
     fn wire(&self, at: usize) -> f32 = .clamped(at)
 }
 
-impl Nerves for [f32; 390] {
+impl Nerves for [f32; 405] {
     fn wire(&self, at: usize) -> f32 = .get(at) else 0.0
 }
 
@@ -47,7 +47,7 @@ pub struct Thought {
 /// `memory` is what each cell said last, of which there are `cells`; with none there are only reflexes.
 /// Its nerves are those in `nerves` from `first` on.
 pub fn think<N: Nerves>(nerves: &N, first: usize, senses: Senses, memory: [f32; 12], cells: usize) -> Thought {
-    let mut told = [0.0; 26]
+    let mut told = [0.0; 27]
     for i in 0..SENSES { told[i] = senses.values[i] }
     for i in 0..MEMORY { if i < cells { told[SENSES + i] = memory[i] } }
     let mut kept = [0.0; 12]

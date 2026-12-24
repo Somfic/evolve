@@ -9,7 +9,7 @@ pub @const ERA: u32 = 256
 
 /// Room for creatures: well past what the matter in the sea makes, so that the sea is what limits them.
 pub @const SLOTS: usize = 262144
-pub @const FOUNDERS: usize = 512
+pub @const FOUNDERS: usize = 1024
 
 /// Uptake for each unit of area, a tick.
 @const NUTRIENT_RATE: f32 = 40.0
@@ -17,6 +17,8 @@ pub @const FOUNDERS: usize = 512
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
 @const BITE_RATE: f32 = 500.0
 @const ARMOUR_KEEPS: f32 = 0.9
+/// How much matter a unit of spike tears off who bites its owner, a tick. It's lost to the water, not to anyone.
+@const PRICK: f32 = 4000.0
 /// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
 @const STOLEN: f32 = 0.8
 /// Energy a unit of leaf makes a tick in full light.
@@ -36,12 +38,28 @@ pub @const FOUNDERS: usize = 512
 @const HAZARD: f32 = 0.0002
 /// Bitten down to less than this part of a whole body, it dies.
 @const MORTAL: f32 = 0.2
+/// How much of the width of a round body of its size a creature keeps to itself; what part of what two are inside each other
+/// they're pushed apart, a tick; and how far one is pushed at most.
+@const ROOM: f32 = 0.9
+@const YIELD: f32 = 0.5
+@const MOST_PUSHED: f32 = 0.5
+/// How fast lift takes a body up, or its weight down, for each unit of lift by unit of drag, and how fast it turns it right
+/// side up.
+@const RISING: f32 = 1.2
+/// Water is thick to what's smaller than this: it hardly rises or sinks.
+@const HEFTY: f32 = 3.0
+@const RIGHTING: f32 = 0.6
+/// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
+@const SLIPS: f32 = 0.04
 /// The fastest anything goes, and turns, in a tick.
 @const FASTEST: f32 = 0.8
 @const FASTEST_TURN: f32 = 0.25
 /// How far past its own body an eye of a unit sees; one bigger by so much as the square root sees further. `FARTHEST` is
 /// from its middle.
 @const SIGHT: f32 = 12.0
+/// In water with less light than this they see less far, down to this part of it in the dark.
+@const DIM: f32 = 0.3
+@const BLIND_REACH: f32 = 0.2
 @const FARTHEST: f32 = 16.0
 /// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
 @const SPOT_EDGE: f32 = -0.2
@@ -201,7 +219,7 @@ fn related(a: Creature, i: usize, b: Creature, j: usize) -> bool {
 }
 
 /// The way from `a` to `b`, the short way round the sea.
-pub fn way_to(a: Vec2, b: Vec2) -> Vec2 = wrapped(b - a + vec2(SIZE * 0.5)) - vec2(SIZE * 0.5)
+pub fn way_to(a: Vec2, b: Vec2) -> Vec2 = vec2(across_to(a.x, b.x), b.y - a.y)
 
 /// A creature as others notice it first: enough to pass over most of them without reading the rest.
 @Copy
@@ -210,6 +228,44 @@ pub struct Near {
     pub slot: u32
     /// How strongly its swimming is felt one away, by a feeler that feels it as it is; 0 for who only drifts.
     pub wake: f32
+    /// How much room it takes, a radius, and its matter, by which the lighter of two gives way.
+    pub wide: f32
+    pub matter: f32
+}
+
+/// How far apart two bodies stay goes by this: about as wide as a round one of its size.
+mod fn room_of(c: Creature, body: Traits) -> f32 = (body.area * grown(c, body) / f32::PI).sqrt() * ROOM
+
+/// Pushes are added up in this part of a unit, as whole numbers: which of its neighbours comes first is chance.
+@const NUDGE: f32 = 4096.0
+
+/// How far those near push creature `i` out of themselves in a tick, whom it bites and who bites it left out: they've hold of
+/// each other.
+fn jostled(a: &Around, acts: &gpu::Buffer<Act>, i: usize, me: Creature, body: Traits) -> Vec2 {
+    let wide = room_of(me, body)
+    let bites = acts.clamped(i).target
+    let mut right: i32 = 0
+    let mut down: i32 = 0
+    for dy in 0..3 {
+        for dx in 0..3 {
+            let at = square(me.pos, dx - 1, dy - 1)
+            for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
+                let it = a.near.clamped(n as usize)
+                continue if it.slot as usize == i
+                let way = way_to(it.pos, me.pos)
+                let far = way.length
+                let into = wide + it.wide - far
+                continue if into <= 0.0 || it.slot + 1 == bites || acts.clamped(it.slot as usize).target == i as u32 + 1
+                // Two in the very same place part by who they are.
+                let out = if far > 0.001 { way / far } else { toward(i as f32) }
+                let push = out * (into * YIELD * it.matter / (it.matter + me.matter as f32).max(1.0) * NUDGE)
+                right += push.x as i32
+                down += push.y as i32
+            }
+        }
+    }
+    let push = vec2(right as f32, down as f32) / NUDGE
+    push * (MOST_PUSHED / push.length.max(MOST_PUSHED))
 }
 
 /// Who is where, in squares as wide as a body's reach. It has everyone alive, those in the same square side by side: `near` holds them, square after square, and square `s` has those
@@ -261,6 +317,8 @@ pub struct Life {
     claims: gpu::Atomic<u32>
     /// The slot of the other parent, and 1, of each child as it's born; 0 for none.
     others: gpu::Atomic<u32>
+    /// How far each is pushed by those it's in the way of.
+    pushes: gpu::Buffer<Vec2>
     leaf_asked: gpu::Atomic<u32>
     nutrient_asked: gpu::Atomic<u32>
     detritus_asked: gpu::Atomic<u32>
@@ -289,6 +347,8 @@ pub struct Rules {
     pub touch: bool = true
     /// Whether brains do anything; without, there are only reflexes. They cost as much.
     pub mind: bool = true
+    /// Whether the sea has regions, and rocks between them.
+    pub places: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
     pub mixing: bool = true
     /// Whether oxygen does anything. Leaves make it all the same.
@@ -357,6 +417,7 @@ struct Around {
     pub claimed: gpu::Buffer<u32>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
+    pub places: gpu::Buffer<Place>
 }
 
 /// What a mouth has hold of: the creature, and 1, or 0 for none, and how big that mouth is, full grown.
@@ -443,10 +504,10 @@ pub struct Perceived {
 pub @const FEELS: f32 = 3.0
 
 /// What `i` senses. Any cell can tell how light it is, but which way it's lighter takes an eye, and so does knowing that
-/// something's near. What that is, the last two of those, is only as clear as the eye is big. A feeler feels the wake of who
+/// something's near. What that is, how leafy, how big and how spiky, is only as clear as the eye is big. A feeler feels the wake of who
 /// swims, all round, and not who only drifts.
 fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: u32, rules: Rules) -> Perceived {
-    let mut values = [0.0; 14]
+    let mut values = [0.0; 15]
     let side = turned(vec2(0.0, FEELS), me.heading)
     let front = toward(me.heading) * FEELS
     let right = wrapped(me.pos + side)
@@ -455,7 +516,8 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
     let soup_left = (a.detritus.clamped(cell_of(left)) as f32 / 4000.0).min(1.0)
     values[0] = 1.0
     values[1] = c_full(me, body)
-    values[2] = light_at(me.pos, tick)
+    let bright = light_there(&a.places, me.pos, tick)
+    values[2] = bright
     values[3] = (soup_right + soup_left) * 0.5
     // Which side has more: what lets the simplest thing steer.
     values[4] = ((soup_right - soup_left) * 8.0).clamp(-1.0, 1.0)
@@ -466,16 +528,22 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
     }
 
     if sees {
-        values[5] = ((light_at(wrapped(me.pos + front), tick) - light_at(wrapped(me.pos - front), tick)) * 20.0).clamp(
-            -1.0
-            1.0
-        )
-        values[6] = ((light_at(right, tick) - light_at(left, tick)) * 20.0).clamp(-1.0, 1.0)
+        values[5] = (
+            (
+                light_there(&a.places, wrapped(me.pos + front), tick)
+                    - light_there(&a.places, wrapped(me.pos - front), tick)
+            ) * 20.0
+        ).clamp(-1.0, 1.0)
+        values[6] = ((light_there(&a.places, right, tick) - light_there(&a.places, left, tick)) * 20.0).clamp(-1.0, 1.0)
     }
     let eye = body.eye * grown(me, body)
     let clear = clarity(eye)
     let edge = SPOT_EDGE.mix(EYE_EDGE, clear)
-    let range = if !sees { 0.0 } else { (body.reach * scale_of(me, body) + SIGHT * eye.sqrt()).min(FARTHEST) }
+    let range = if !sees { 0.0 } else {
+        (body.reach * scale_of(me, body) + SIGHT * eye.sqrt() * BLIND_REACH.mix(1.0, bright.smoothstep(0.0, DIM))).min(
+            FARTHEST
+        )
+    }
     let touch = if !rules.touch { 0.0 } else { TOUCH * (body.feeler * grown(me, body)).sqrt() }
     let mut strongest: f32 = 0.05
     let mut felt: u32 = 0
@@ -505,7 +573,9 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
                 let counts = if it.slot + 1 == watched { far * HOLD } else { far }
                 if far < range && (counts < nearest || counts == nearest && it.slot + 1 < seen) {
                     let ahead = turned(way / far.max(0.001), -me.heading)
-                    if !related(me, i, a.creatures.clamped(j), j) && faces(&a.parts, i, ahead, edge) {
+                    if !related(me, i, a.creatures.clamped(j), j)
+                        && faces(&a.parts, i, ahead, edge)
+                        && in_sight(&a.places, me.pos, way) {
                         nearest = counts
                         seen_far = far
                         seen = j as u32 + 1
@@ -523,6 +593,7 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
         values[9] = seen_way.y
         values[10] = (its.leaf / its.area.max(0.01) * 2.0 - 1.0) * clear
         values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0) * clear
+        values[14] = (its.spike / its.area.max(0.01) * 5.0).min(1.0) * clear
     }
     if felt != 0 {
         values[12] = strongest.min(1.0)
@@ -532,7 +603,7 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
 }
 
 pub @const UNAWARE: Perceived = Perceived {
-    senses: Senses { values: [0.0; 14] }
+    senses: Senses { values: [0.0; 15] }
     seen: 0
     range: 0.0
     edge: 1.0
@@ -545,7 +616,7 @@ fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * gr
 impl Life {
     pub fn new(gpu: &mut wgpu::Gpu, seed: u32, rules: Rules = Rules {}) -> Life {
         let mut life = Life {
-            water: Water::new(gpu)
+            water: Water::new(gpu, seed, rules.places)
             creatures: gpu.buffer(SLOTS)
             next: gpu.buffer(SLOTS)
             genomes: gpu.buffer(SLOTS)
@@ -565,6 +636,7 @@ impl Life {
             thinking: gpu.atomics(1)
             claims: gpu.atomics(SLOTS)
             others: gpu.atomics(SLOTS)
+            pushes: gpu.buffer(SLOTS)
             leaf_asked: gpu.atomics(CELLS)
             nutrient_asked: gpu.atomics(CELLS)
             detritus_asked: gpu.atomics(CELLS)
@@ -589,16 +661,19 @@ impl Life {
         })
         // The first creatures are made of the soup where they are.
         let soup = life.water.detritus_change
+        let places = life.water.places
         gpu.fill(&mut life.creatures, (i) => {
             let mut c = NOBODY
             if i < FOUNDERS {
                 let mut random = Random::new(i as u32, seed)
                 // Each in a cell of its own, which has soup enough for one.
-                let apart = (CELLS / FOUNDERS) as u32
+                let apart = ((if rules.places { SUNLIT } else { CELLS }) / FOUNDERS) as u32
                 let home = i as u32 * apart + random.below(apart)
                 c.ancestor = i as u32
                 c.pos = vec2((home % 256) as f32 + 0.5, (home / 256) as f32 + 0.5) * CELL
                 c.heading = random.next() * 2.0 * f32::PI
+                // None in the rocks.
+                if place_at(&places, c.pos).rock < 1.0 { return NOBODY }
                 c.matter = 4096
                 c.energy = 4096
                 let cell = cell_of(c.pos)
@@ -606,7 +681,7 @@ impl Life {
             }
             c
         })
-        life.water.step(gpu)
+        life.water.step(gpu, 1, rules.sun)
         life.find(gpu)
         life
     }
@@ -647,10 +722,19 @@ impl Life {
         })
         let order = .where_.order.plain()
         gpu.fill(&mut .where_.near, (n) => {
-            if n as u32 >= starts.clamped(SQUARES * SQUARES) { return Near { pos: vec2(0.0), slot: 0, wake: 0.0 } }
+            if n as u32 >= starts.clamped(SQUARES * SQUARES) {
+                return Near { pos: vec2(0.0), slot: 0, wake: 0.0, wide: 0.0, matter: 0.0 }
+            }
             let slot = order.clamped(n)
             let c = creatures.clamped(slot as usize)
-            Near { pos: c.pos, slot, wake: wake_of(c, traits.clamped(slot as usize), acts.clamped(slot as usize)) }
+            let body = traits.clamped(slot as usize)
+            Near {
+                pos: c.pos
+                slot
+                wake: wake_of(c, body, acts.clamped(slot as usize))
+                wide: room_of(c, body)
+                matter: c.matter as f32
+            }
         })
     }
 
@@ -663,6 +747,7 @@ impl Life {
         claimed: .claims.plain()
         nutrient: .water.nutrient.plain()
         detritus: .water.detritus.plain()
+        places: .water.places
     }
 
     /// What the creature in `slot` senses, which it acts on in the next tick. Waits for the GPU.
@@ -789,6 +874,14 @@ impl Life {
             }
         })
 
+        // Nobody can be where another is.
+        gpu.fill(&mut .pushes, (i) => {
+            let c = around.creatures.clamped(i)
+            if c.matter == 0 { return vec2(0.0, 0.0) }
+            jostled(&around, &acts, i, c, around.traits.clamped(i))
+        })
+        let pushes = .pushes
+
         // Each child's genome: its parent's, mixed with another's, then changed a little. Apart from the rest, as the driver
         // takes ages to compile them all as one.
         let claimed = .claims.plain()
@@ -841,6 +934,7 @@ impl Life {
         let taken_from = .bitten.plain()
         let traits = .traits.scattered()
         let parts = .parts.scattered()
+        let places = .water.places
         let era = tick % ERA == 0
         let deaths = .deaths
         gpu.fill(&mut .next, (i) => {
@@ -892,9 +986,16 @@ impl Life {
             // What was bitten off is gone first, with the energy stored in it.
             let act = acts.clamped(i)
             let taken = taken_from.clamped(i).min(c.matter)
+            // And what the spikes of what it bites tear off.
+            let mut torn: u32 = 0
+            if act.target != 0 {
+                let j = (act.target - 1) as usize
+                let its = traits.clamped(j)
+                torn = ((its.spike * grown(now.clamped(j), its) * PRICK) as u32).min(c.matter - taken)
+            }
             let mut left = c
-            left.hurt = taken as f32 / c.matter as f32
-            left.matter = c.matter - taken
+            left.hurt = (taken + torn) as f32 / c.matter as f32
+            left.matter = c.matter - taken - torn
             left.energy = c.energy - ((c.energy as f32 * left.hurt).ceil() as u32).min(c.energy)
 
             let mut got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 }
@@ -902,7 +1003,23 @@ impl Life {
             if rules.air { got.air = (oxygen.clamped(cell) as f32 / AIRY as f32).min(1.0) }
             let want = wants(c, body)
             let cover = leaf_total.clamped(cell) as f32 / LEAF_PARTS
-            if sun { got.light = light_at(c.pos, tick) * want.leaf * (CELL_AREA / cover.max(CELL_AREA)) }
+            if sun {
+                // Leaves held out of the water have the sun to themselves.
+                let mut out = 0.0
+                if c.pos.y < REACH && body.leaf > 0.0 {
+                    let scale = scale_of(c, body)
+                    for k in 0..SEGMENTS {
+                        let p = parts.clamped(i * SEGMENTS + k)
+                        break if p.kind == EMPTY
+                        if p.kind == LEAF && c.pos.y + turned((p.from + p.to) * 0.5 * scale, c.heading).y < 0.0 {
+                            out += (p.to - p.from).length * p.radius * 2.0 * scale * scale
+                        }
+                    }
+                }
+                let wet = (want.leaf - out).max(0.0)
+                got.light = light_there(&places, c.pos, tick) * wet * (CELL_AREA / cover.max(CELL_AREA))
+                    + out.min(want.leaf)
+            }
             // Only what it can still pay for, bitten or not.
             got.nutrient = (
                 (want.nutrient as f32 * share_of(nutrient.clamped(cell), nutrient_total.clamped(cell))) as u32
@@ -922,7 +1039,7 @@ impl Life {
             let day = lived(left, body, got)
 
             let mut random = Random::new(i as u32, tick, seed ^ 104729)
-            let eaten = taken > 0 && left.matter as f32 < body.weight * DENSITY * MORTAL
+            let eaten = taken + torn > 0 && left.matter as f32 < body.weight * DENSITY * MORTAL
             let dies = day.starved || eaten || random.chance(HAZARD)
             if dies && deaths.len >= 6 {
                 let cause: usize = if eaten { 1 } else if day.starved { 0 } else { 2 }
@@ -931,7 +1048,7 @@ impl Life {
             if cell < nutrient_change.len && cell < detritus_change.len {
                 nutrient_change.add(cell, day.burned as i32 - got.nutrient as i32)
                 let corpse = if dies { day.matter as i32 } else { 0 }
-                detritus_change.add(cell, corpse - got.detritus as i32)
+                detritus_change.add(cell, corpse + torn as i32 - got.detritus as i32)
             }
             if cell < oxygen_change.len {
                 oxygen_change.add(cell, (got.light * LIGHT_YIELD) as i32 - day.breathed as i32)
@@ -954,15 +1071,38 @@ impl Life {
             let loose = 1.0 - held * STEADIED
             let jitter = vec2(random.next() - 0.5, random.next() - 0.5) * (0.3 * loose)
             let turn = turn / body.spin_drag * (1.0 + held)
-            after.spun = turn.clamp(-FASTEST_TURN, FASTEST_TURN) + (random.next() - 0.5) * (0.1 * loose)
+            // Up and down are only in a sea with a bottom.
+            let place = place_at(&places, c.pos)
+            let deep = if place.depth > 0.0 { 1.0 } else { 0.0 }
+            let rise = (
+                body.lift / (body.drag.x + body.drag.y) * RISING * size.sqrt() * (body.area * size / HEFTY).min(1.0)
+            ).clamp(-0.3, 0.3) * deep
+            let right = -turned(body.heave, c.heading).x / body.spin_drag * RIGHTING * deep
+            let turn = turn + right.clamp(-0.08, 0.08)
+            let holds = deep > 0.0 && fast < 0.01 && place.rock < room_of(c, body) + 0.4
+            let slips = if holds { SLIPS } else { 1.0 }
+            after.spun = turn.clamp(-FASTEST_TURN, FASTEST_TURN) + (random.next() - 0.5) * (0.1 * loose * slips)
             after.heading = c.heading + after.spun
             after.heading = after.heading - (after.heading / (2.0 * f32::PI)).floor() * 2.0 * f32::PI
-            after.moved = turned(swim, c.heading) + flow_at(c.pos, tick) + jitter
+            after.moved = turned(swim, c.heading)
+                + pushes.clamped(i)
+                + (flow_at(place, c.pos, tick) + jitter) * slips
+                + vec2(0.0, -rise)
             after.pos = wrapped(c.pos + after.moved)
+            // Rocks push it back out, by as much as it's in them: where the way is too narrow for it, it can't go.
+            let wide = room_of(c, body)
+            // What floats lies with its upper part out of the water.
+            after.pos.y = after.pos.y.max(if body.lift > 0.0 { 0.0 } else { wide })
+            let into = wide - place_at(&places, after.pos).rock
+            if into > 0.0 {
+                let push = way_out(&places, after.pos) * into.min(1.0)
+                after.moved = after.moved + push
+                after.pos = wrapped(after.pos + push)
+            }
             after
         })
         mem::swap(&mut .creatures, &mut .next)
-        .water.step(gpu)
+        .water.step(gpu, tick, sun)
         .tick += 1
         .find(gpu)
     }
@@ -996,6 +1136,9 @@ impl Life {
                     if body.swims() { counts.add(30, 1) }
                 }
                 if body.fin > 0.0 && body.swims() { counts.add(31, 1) }
+                if body.spike > 0.0 { counts.add(35, 1) }
+                if body.float > 0.0 { counts.add(36, 1) }
+                if c.pos.y < 4.0 && body.leaf > 0.0 { counts.add(37, 1) }
                 if body.brain > 0.0 {
                     counts.add(32, 1)
                     counts.add(33, cells_of(body.brain) as u32)
@@ -1059,6 +1202,9 @@ impl Life {
             swim_with_gills: n[30]
             finned: n[31]
             brains: n[32]
+            spiky: n[35]
+            floats: n[36]
+            afloat: n[37]
             cells: n[33] as f32 / n[32].max(1) as f32
             minds: n[34]
             swimming_prey: n[24]
@@ -1105,6 +1251,11 @@ pub struct Census {
     pub finned: u32
     /// How many have a brain, how many cells those have, and how many of them have something to decide.
     pub brains: u32
+    /// How many have spikes.
+    pub spiky: u32
+    /// How many have floats, and how many with leaves are at the surface.
+    pub floats: u32
+    pub afloat: u32
     pub cells: f32
     pub minds: u32
     /// How many swim, by muscle or whip, and how many of those have no mouth.
@@ -1150,7 +1301,7 @@ impl Census {
 
     /// How much oxygen there is, and who uses it.
     pub fn air(&self) -> string {
-        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}"
+        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}; spikes {.spiky}; floats {.floats}, leaves at the surface {.afloat}"
     }
 
     /// How those that swim are.

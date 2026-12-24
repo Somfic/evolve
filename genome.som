@@ -9,6 +9,8 @@ pub @const SEGMENTS: usize = 16
 /// creatures; armour makes biting harder, a muscle pushes, an eye sees. A whip is a thread that
 /// beats, enough to move a small body, and a feeler a bristle that feels others swim. A gill takes
 /// oxygen from the water, and a fin holds a swimmer to its course.
+/// A spike hurts who bites it, and
+/// a float is a bladder of air.
 /// A brain is what's between senses and muscles, but for reflexes: the bigger, the more cells.
 pub @const EMPTY: u32 = 0
 pub @const LEAF: u32 = 1
@@ -22,21 +24,23 @@ pub @const FEELER: u32 = 8
 pub @const GILL: u32 = 9
 pub @const FIN: u32 = 10
 pub @const BRAIN: u32 = 11
+pub @const SPIKE: u32 = 12
+pub @const FLOAT: u32 = 13
 /// How many kinds mutation picks from, `LEAF` the first.
-pub @const KINDS: u32 = 11
+pub @const KINDS: u32 = 13
 
 /// What it senses (`Senses`), the most cells a brain has, each of which hears all the others as they were a tick ago and so
 /// remembers, and what's decided (`Act`).
-pub @const SENSES: usize = 14
+pub @const SENSES: usize = 15
 pub @const MEMORY: usize = 12
 /// Senses and cells together: all there is to hear.
-pub @const HEARS: usize = 26
+pub @const HEARS: usize = 27
 pub @const DECISIONS: usize = 3
 /// From each sense and cell to each cell, then from each to each decision. A sense wired to a decision is a reflex, which
 /// takes no brain.
-pub @const WIRES: usize = 390
+pub @const WIRES: usize = 405
 /// Where the wires to decisions start.
-pub @const DECIDING: usize = 312
+pub @const DECIDING: usize = 324
 /// How much brain a cell takes up.
 @const CELL_ROOM: f32 = 0.12
 
@@ -48,7 +52,7 @@ pub @const DECIDING: usize = 312
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
 /// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
-@const BUDS: u32 = 30
+@const BUDS: u32 = 36
 @const REWIRE_CHANCE: f32 = 0.35
 @const SMALLEST: f32 = 0.4
 @const LARGEST: f32 = 4.0
@@ -99,7 +103,9 @@ pub fn remembering(from: usize, to: usize) -> usize = from * MEMORY + to
 /// The part that sense `from` takes: an eye for which way it's lighter and all about what's seen, a feeler for who swims
 /// near. `EMPTY` where any body will do.
 pub fn organ(from: usize) -> u32 {
-    if from == 5 || from == 6 || from >= 8 && from < 12 { EYE } else if from == 12 || from == 13 { FEELER } else {
+    if from == 5 || from == 6 || from >= 8 && from < 12 || from == 14 { EYE } else if from == 12 || from == 13 {
+        FEELER
+    } else {
         EMPTY
     }
 }
@@ -110,7 +116,7 @@ fn fitted(part: Segment) -> Segment {
     fit.length = part.length.clamp(SMALLEST, LARGEST)
     fit.width = if part.kind == WHIP || part.kind == FEELER {
         part.width.clamp(THINNEST, THICKEST)
-    } else if part.kind == GILL || part.kind == FIN {
+    } else if part.kind == GILL || part.kind == FIN || part.kind == SPIKE {
         part.width.clamp(THINNEST, LARGEST)
     } else { part.width.clamp(SMALLEST, LARGEST) }
     fit

@@ -12,11 +12,13 @@ pub @const CELL: f32 = 4.0
 pub @const CELL_AREA: f32 = 16.0
 /// All the matter there is, for each cell. It never changes, only where it is and what it's in.
 pub @const MATTER_PER_CELL: u32 = 12288
+/// How much of it is the soup that life starts on, dead matter that never lived. The rest is dissolved.
+@const SOUP: u32 = 11000
 /// One in this many of what's in a cell goes to each of the four beside it, each tick.
 @const NUTRIENT_SPREAD: u32 = 12
 @const DETRITUS_SPREAD: u32 = 60
 /// One in this many of the detritus falls apart into nutrients by itself, each tick.
-@const DECAY: u32 = 4096
+@const DECAY: u32 = 16384
 /// Water full of oxygen has this much in a cell. It isn't matter as bodies are, so it's made and lost: leaves make it, gills
 /// use it up, and it escapes to the air.
 pub @const AIRY: u32 = 4096
@@ -28,6 +30,9 @@ pub @const AIRY: u32 = 4096
 pub @const IRON: u32 = 30000
 /// One in this many of the oxygen in a cell meets iron, each tick, while there is some.
 @const RUSTING: u32 = 4
+/// Light on water with no oxygen makes soup of what's dissolved: one in this many a tick in full light. That's what there is
+/// to live on until something has leaves, and it ends by itself when those have filled the water with oxygen.
+@const BREW: f32 = 2000.0
 /// A year, in ticks.
 @const YEAR: f32 = 6000.0
 
@@ -39,18 +44,206 @@ pub fn cell_of(pos: Vec2) -> usize {
     (y * FIELD + x).min(CELLS - 1)
 }
 
-/// `p` brought back into the sea, round its edges.
-pub fn wrapped(p: Vec2) -> Vec2 = p - vec2((p.x / SIZE).floor(), (p.y / SIZE).floor()) * SIZE
+/// `p` brought back into the sea: round its sides, and no higher than its surface or lower than its bottom.
+pub fn wrapped(p: Vec2) -> Vec2 = vec2(p.x - (p.x / SIZE).floor() * SIZE, p.y.clamp(0.0, SIZE - 0.01))
 
-/// How light it is at `pos`, 0 to 1: bright and dark waters, and seasons that come from one side to the other.
-pub fn light_at(pos: Vec2, tick: u32) -> f32 {
-    let turn = f32::PI * 2.0 / SIZE
-    let patches = 0.5
-        + 0.25 * (pos.x * turn * 2.0 + (pos.y * turn).sin()).sin()
-        + 0.25 * (pos.y * turn * 3.0 + 1.0).cos()
-    let season = 1.0 + 0.25 * (tick as f32 * f32::PI * 2.0 / YEAR + pos.y * turn).sin()
-    ((0.15 + 0.85 * patches) * season).clamp(0.0, 1.0)
+/// How far it is from `a` to `b` going sideways, the short way round.
+pub fn across_to(a: f32, b: f32) -> f32 = b - a - ((b - a) / SIZE + 0.5).floor() * SIZE
+
+/// What one place in the sea is like, which is seen from the side: y goes down from its surface. None of it ever changes.
+@Copy
+pub struct Place {
+    /// How far the nearest rock is, about; below 0 inside one.
+    pub rock: f32
+    /// How much of the light at the surface gets there.
+    pub light: f32
+    /// How fast a steady current goes there, a unit a tick, to +x.
+    pub rush: f32
+    /// How far down it is, 0 to 1; 0 all over in a sea with no regions, where nothing sinks.
+    pub depth: f32
+    /// How much it's of a reef, and of a cave, 0 to 1.
+    pub reef: f32
+    pub cave: f32
 }
+
+pub @const OPEN_WATER: Place = Place { rock: 100.0, light: 1.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0 }
+
+/// Places are worked out this many a side, once.
+@const MAP: usize = 512
+@const MAP_CELL: f32 = 2.0
+/// The deepest the floor gets, and how many units down light is down to about a third.
+@const DEEPEST: f32 = 985.0
+@const CLARITY: f32 = 120.0
+/// The cells in the light, those above 180 deep: life begins there.
+pub @const SUNLIT: usize = 11520
+/// How fast the current goes in its middle.
+@const RUSH: f32 = 0.25
+
+/// There may be a pillar or a boulder in each of so many columns.
+@const COLUMNS: i32 = 96
+
+/// Where the shelf is, with the reef on it.
+fn shelf_of(seed: u32) -> f32 {
+    let mut random = Random::new(seed, 31)
+    random.next() * SIZE
+}
+
+/// How far down the floor of the sea of `seed` is at `x`: a shelf in the light, two mountains, and deeps between them.
+fn floor_at(x: f32, seed: u32) -> f32 {
+    let turn = f32::PI * 2.0 / SIZE
+    let shelf = shelf_of(seed)
+    let mut random = Random::new(seed, 32)
+    let shelf_top = 250.0 + 40.0 * random.next()
+    let mut high = (DEEPEST - shelf_top) * (1.0 - across_to(shelf, x).abs().smoothstep(90.0, 270.0))
+    for k in 0..2 {
+        let at = shelf + 340.0 * (k as f32 + 1.0) + (random.next() - 0.5) * 80.0
+        // One nearly reaches the surface, the other stays in the dark.
+        let top = if k == 0 { 70.0 + 110.0 * random.next() } else { 330.0 + 200.0 * random.next() }
+        let wide = 62.0 + 30.0 * random.next()
+        let off = across_to(at, x) / wide
+        high = high.max((DEEPEST - top) * (-off * off).exp())
+    }
+    let (a, b, c) = (random.next() * 6.28, random.next() * 6.28, random.next() * 6.28)
+    let rough = 13.0 * (x * turn * 7.0 + a).sin()
+        + 7.0 * (x * turn * 17.0 + b).sin()
+        + 2.5 * (x * turn * 41.0 + c).sin()
+    DEEPEST - high + rough
+}
+
+/// The place at `pos` in the sea of `seed`.
+fn made_at(pos: Vec2, seed: u32) -> Place {
+    let turn = f32::PI * 2.0 / SIZE
+    let shelf = shelf_of(seed)
+    let mut random = Random::new(seed, 34)
+    let (a, b) = (random.next() * 6.28, random.next() * 6.28)
+    let steep = (floor_at(pos.x + 2.0, seed) - floor_at(pos.x - 2.0, seed)) / 4.0
+    // How far above the floor it is, square to it.
+    let above = (floor_at(pos.x, seed) - pos.y) / (1.0 + steep * steep).sqrt()
+    let mut place = Place { rock: above, light: 0.0, rush: 0.0, depth: (pos.y / SIZE).max(0.001), reef: 0.0, cave: 0.0 }
+    place.light = (1.1 * (-pos.y / CLARITY).exp() - 0.04).max(0.0)
+    // Here and there a tunnel winds through the rock, not far under it, and dark a little way in.
+    if above < 4.0 && above > -110.0 {
+        let winding = (pos.x * turn * 5.0 + a + 1.7 * (pos.y * 0.017).sin()).sin() + (pos.y * 0.031 + b).sin()
+        let some = (pos.x * turn * 4.0 + b).sin() + (pos.y * 0.012 + a).cos()
+        let tunnel = (8.0 - winding.abs() / 0.045).min((some - 0.1) * 60.0).min((above + 110.0) * 0.5)
+        place.rock = above.max(tunnel)
+        if above < -4.0 && place.rock > 0.0 { place.cave = 1.0 }
+    }
+    place.light = place.light * (above.min(0.0) / 12.0).exp()
+    // The reef: pillars side by side on the shelf, with narrow ways between them. Elsewhere a boulder lies here and there.
+    let on_shelf = 1.0 - across_to(shelf, pos.x).abs().smoothstep(125.0, 190.0)
+    place.reef = on_shelf * (1.0 - above.smoothstep(60.0, 85.0)) * above.smoothstep(-10.0, 0.0)
+    let apart = SIZE / COLUMNS as f32
+    let column = (pos.x / apart).floor() as i32
+    for k in 0..5 {
+        let n = (column + k - 2 + COLUMNS) % COLUMNS
+        let mut its = Random::new(n as u32, seed, 33)
+        let x = (n as f32 + 0.15 + 0.7 * its.next()) * apart
+        let foot = floor_at(x, seed)
+        let there = 1.0 - across_to(shelf, x).abs().smoothstep(130.0, 185.0)
+        let size = its.next()
+        let off = across_to(x, pos.x)
+        if there > 0.2 && its.chance(0.8) {
+            let tall = (12.0 + 60.0 * its.next()) * there
+            let lean = (its.next() - 0.5) * 0.5
+            // From its foot to its top, thinner and wavier further up.
+            let up = (foot - pos.y).clamp(-6.0, tall)
+            let middle = lean * up + 1.8 * (up * 0.16 + its.next() * 6.28).sin()
+            let wide = (2.6 + 2.6 * size) * (1.0 - 0.35 * up.max(0.0) / tall)
+            place.rock = place.rock.min(vec2(off - middle, foot - up - pos.y).length - wide)
+        } else if its.chance(0.25) {
+            let wide = 3.0 + 7.0 * size
+            place.rock = place.rock.min(vec2(off, foot - wide * 0.4 - pos.y).length - wide)
+        }
+    }
+    // The current, between the mountains.
+    let off = vec2(across_to(shelf + 510.0, pos.x) / 150.0, (pos.y - 300.0) / 85.0)
+    place.rush = RUSH * (-off.dot(off)).exp()
+    place
+}
+
+/// The place at `pos`, blended between those worked out.
+pub fn place_at(places: &gpu::Buffer<Place>, pos: Vec2) -> Place {
+    let at = pos / MAP_CELL - vec2(0.5)
+    let low = vec2(at.x.floor(), at.y.floor())
+    let part = at - low
+    let mut place = Place { rock: 0.0, light: 0.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0 }
+    for dy in 0..2 {
+        for dx in 0..2 {
+            let x = (low.x as i32 + dx + MAP as i32) as usize % MAP
+            let y = (low.y as i32 + dy).clamp(0, MAP as i32 - 1) as usize
+            let one = places.clamped(y * MAP + x)
+            let much = (if dx == 0 { 1.0 - part.x } else { part.x }) * (if dy == 0 { 1.0 - part.y } else { part.y })
+            place.rock = place.rock + one.rock * much
+            place.light = place.light + one.light * much
+            place.rush = place.rush + one.rush * much
+            place.depth = place.depth + one.depth * much
+            place.reef = place.reef + one.reef * much
+            place.cave = place.cave + one.cave * much
+        }
+    }
+    place
+}
+
+/// What a place is called.
+pub fn place_name(place: Place) -> string = if place.cave > 0.5 { "a cave" } else if place.reef > 0.5 {
+    "the reef"
+} else if place.rush > RUSH * 0.4 {
+    "the current"
+} else if place.light > 0.5 { "sunlit water" } else if place.light > 0.02 { "the twilight" } else { "the dark deep" }
+
+fn rock_at(places: &gpu::Buffer<Place>, pos: Vec2) -> f32 = place_at(places, wrapped(pos)).rock
+
+/// Which way the water flows at `pos`, blended between cells.
+pub fn flow_near(flows: &gpu::Buffer<Vec2>, pos: Vec2) -> Vec2 {
+    let at = pos / CELL - vec2(0.5)
+    let low = vec2(at.x.floor(), at.y.floor())
+    let part = at - low
+    let mut flow = vec2(0.0, 0.0)
+    for dy in 0..2 {
+        for dx in 0..2 {
+            let x = (low.x as i32 + dx + FIELD as i32) as usize % FIELD
+            let y = (low.y as i32 + dy).clamp(0, FIELD as i32 - 1) as usize
+            let much = (if dx == 0 { 1.0 - part.x } else { part.x }) * (if dy == 0 { 1.0 - part.y } else { part.y })
+            flow = flow + flows.clamped(y * FIELD + x) * much
+        }
+    }
+    flow
+}
+
+/// Which way out of the rock is at `pos`, a step long or nothing.
+pub fn way_out(places: &gpu::Buffer<Place>, pos: Vec2) -> Vec2 {
+    let (across, down) = (vec2(1.5, 0.0), vec2(0.0, 1.5))
+    let way = vec2(
+        rock_at(places, pos + across) - rock_at(places, pos - across)
+        rock_at(places, pos + down) - rock_at(places, pos - down)
+    )
+    let long = way.length
+    if long < 0.001 { vec2(0.0, 0.0) } else { way / long }
+}
+
+/// Whether there's no rock between `from` and what is `way` from it.
+pub fn in_sight(places: &gpu::Buffer<Place>, from: Vec2, way: Vec2) -> bool {
+    for k in 1..7 { if place_at(places, wrapped(from + way * (k as f32 / 7.0))).rock < 0.0 { return false } }
+    true
+}
+
+/// How light it is at `pos`, which is `place`, 0 to 1: less the deeper, some waters duller than others, and seasons that
+/// come from one side to the other.
+pub fn light_at(place: Place, pos: Vec2, tick: u32) -> f32 {
+    if place.rock < 0.0 { return 0.0 }
+    let turn = f32::PI * 2.0 / SIZE
+    let patches = 0.8 + 0.2 * (pos.x * turn * 2.0).sin()
+    let season = 1.0 + 0.25 * (tick as f32 * f32::PI * 2.0 / YEAR + pos.x * turn).sin()
+    (patches * season * place.light).clamp(0.0, 1.0)
+}
+
+/// The same where the place isn't known yet.
+pub fn light_there(places: &gpu::Buffer<Place>, pos: Vec2, tick: u32) -> f32 = light_at(
+    place_at(places, pos)
+    pos
+    tick
+)
 
 /// How strong the currents are, a unit of sea a tick, about.
 @const CURRENT: f32 = 0.012
@@ -58,8 +251,8 @@ pub fn light_at(pos: Vec2, tick: u32) -> f32 {
 
 /// Which way the water flows at `pos`: swirls of many sizes, slowly changing, so nowhere keeps what drifts into it.
 /// Each is a wave going its own way, flowing along its crests, and so are they all together: nothing piles up. A whole
-/// number of each fits across the sea, so they meet at its edges.
-pub fn flow_at(pos: Vec2, tick: u32) -> Vec2 {
+/// number of each fits across the sea, so they meet at its edges. It's still along the rocks.
+pub fn flow_at(place: Place, pos: Vec2, tick: u32) -> Vec2 {
     let turn = f32::PI * 2.0 / SIZE
     let mut flow = vec2(0.0, 0.0)
     for i in 0..SWIRLS {
@@ -71,11 +264,47 @@ pub fn flow_at(pos: Vec2, tick: u32) -> Vec2 {
         let phase = pos.dot(wave) * turn + random.next() * f32::PI * 2.0 + tick as f32 * pace
         flow = flow + vec2(wave.y, -wave.x) * (phase.cos() * CURRENT * 2.5 / wave.length)
     }
-    flow
+    if place.depth > 0.0 { flow.y = flow.y * pos.y.smoothstep(0.0, 40.0) }
+    (flow + vec2(place.rush, 0.0)) * place.rock.smoothstep(0.0, 6.0)
+}
+
+/// One in this many of the dead matter in a cell sinks to the one below, each tick, but for the finest, which stays afloat.
+@const SINKING: u32 = 150
+@const AFLOAT: u32 = 3000
+/// Swirls too small to see carry what's dissolved this many cells at once. Without them what sinks would hardly come back
+/// up, and the light would have nothing to grow.
+@const STIR: usize = 8
+@const STIRRING: u32 = 24
+
+/// Whether `cell` is all rock, which holds what's in it for good.
+fn solid(places: &gpu::Buffer<Place>, cell: usize) -> bool {
+    places.clamped((cell / FIELD * 2 + 1) * MAP + cell % FIELD * 2 + 1).rock < -0.5
+}
+
+/// The cell `stride` from `cell`, right, left, down and up as `side` goes from 0 to 3; `CELLS` past the surface or bottom.
+fn beside(cell: usize, side: usize, stride: usize) -> usize {
+    let (x, y) = (cell % FIELD, cell / FIELD)
+    if side == 0 { return y * FIELD + (x + stride) % FIELD }
+    if side == 1 { return y * FIELD + (x + FIELD - stride.min(FIELD)) % FIELD }
+    if side == 2 { return if y + stride < FIELD { (y + stride) * FIELD + x } else { CELLS } }
+    if y >= stride { (y - stride) * FIELD + x } else { CELLS }
+}
+
+/// How much of the `there` that's dead in `cell` sinks out of it.
+fn sinking(places: &gpu::Buffer<Place>, cell: usize, there: u32) -> u32 {
+    let under = beside(cell, 2, 1)
+    let may = under < CELLS
+        && !solid(places, under)
+        && !solid(places, cell)
+        && places.clamped(MAP * MAP - 1).depth > 0.0
+    if may && there > AFLOAT { (there - AFLOAT) / SINKING } else { 0 }
 }
 
 /// What's in the water, for each cell. `_change` is what this tick's creatures put in less what they took.
 pub struct Water {
+    pub places: gpu::Buffer<Place>
+    /// Which way each cell's water flows and how fast, as it was not long ago: only to be looked at.
+    pub flows: gpu::Buffer<Vec2>
     pub nutrient: gpu::Atomic<u32>
     pub detritus: gpu::Atomic<u32>
     pub oxygen: gpu::Atomic<u32>
@@ -87,9 +316,12 @@ pub struct Water {
 }
 
 impl Water {
-    /// Half of all matter dissolved, half the soup life starts on; `taken` of the soup is in the first creatures.
-    pub fn new(gpu: &mut wgpu::Gpu) -> Water {
-        let water = Water {
+    /// All matter is dissolved, or the soup life starts on; `taken` of the soup is in the first creatures.
+    /// All of it is open water if there are no `regions`.
+    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, regions: bool) -> Water {
+        let mut water = Water {
+            places: gpu.buffer(MAP * MAP)
+            flows: gpu.buffer(CELLS)
             nutrient: gpu.atomics(CELLS)
             detritus: gpu.atomics(CELLS)
             oxygen: gpu.atomics(CELLS)
@@ -99,27 +331,49 @@ impl Water {
             oxygen_change: gpu.atomics(CELLS)
             spare: gpu.atomics(CELLS)
         }
+        gpu.fill(&mut water.places, (i) => {
+            let pos = vec2((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5) * MAP_CELL
+            if regions { made_at(pos, seed) } else { OPEN_WATER }
+        })
+        water.look_at_flows(gpu, 0)
         let mut nutrient = water.nutrient.plain()
         let mut detritus = water.detritus.plain()
-        gpu.fill(&mut nutrient, (_i) => MATTER_PER_CELL / 2)
-        gpu.fill(&mut detritus, (_i) => MATTER_PER_CELL / 2)
+        gpu.fill(&mut nutrient, (_i) => MATTER_PER_CELL - SOUP)
+        gpu.fill(&mut detritus, (_i) => SOUP)
         let mut iron = water.iron.plain()
         gpu.fill(&mut iron, (_i) => IRON)
         water
     }
 
+    fn look_at_flows(&mut self, gpu: &mut wgpu::Gpu, tick: u32) {
+        let places = .places
+        gpu.fill(&mut .flows, (i) => {
+            let pos = vec2((i % FIELD) as f32 + 0.5, (i / FIELD) as f32 + 0.5) * CELL
+            flow_at(place_at(&places, pos), pos, tick)
+        })
+    }
+
     /// The creatures' changes made, then each spread to the cells beside it. What leaves one cell is just what its
     /// neighbours get, in whole units, so none is made or lost.
-    pub fn step(&mut self, gpu: &mut wgpu::Gpu) {
+    pub fn step(&mut self, gpu: &mut wgpu::Gpu, tick: u32, sun: bool) {
+        if tick % 64 == 0 { .look_at_flows(gpu, tick) }
         // The changes first, and decay, so that spreading reads finished cells.
         let (nutrient, detritus) = (.nutrient, .detritus)
         let (nutrient_change, detritus_change) = (.nutrient_change, .detritus_change)
+        let (places, air) = (.places, .oxygen.plain())
         gpu.each(CELLS, (i) => {
             if i < nutrient.len && i < detritus.len && i < nutrient_change.len && i < detritus_change.len {
                 let dead = (detritus.get(i) as i32 + detritus_change.get(i)) as u32
                 let rotted = dead / DECAY
-                detritus.set(i, dead - rotted)
-                nutrient.set(i, (nutrient.get(i) as i32 + nutrient_change.get(i)) as u32 + rotted)
+                let fresh = (nutrient.get(i) as i32 + nutrient_change.get(i)) as u32
+                let mut brewed: u32 = 0
+                if sun {
+                    let pos = vec2((i % FIELD) as f32 + 0.5, (i / FIELD) as f32 + 0.5) * CELL
+                    let bare = (1.0 - air.clamped(i) as f32 / AIRY as f32 * 4.0).max(0.0)
+                    brewed = ((fresh as f32 * light_there(&places, pos, tick) * bare / BREW) as u32).min(fresh)
+                }
+                detritus.set(i, dead - rotted + brewed)
+                nutrient.set(i, fresh - brewed + rotted)
             }
         })
         let (oxygen, iron, oxygen_change) = (.oxygen, .iron, .oxygen_change)
@@ -133,28 +387,49 @@ impl Water {
                 oxygen.set(i, left - (left + ESCAPE - 1) / ESCAPE)
             }
         })
-        spread(gpu, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD)
-        spread(gpu, &mut .detritus, &mut .spare, DETRITUS_SPREAD)
-        spread(gpu, &mut .oxygen, &mut .spare, OXYGEN_SPREAD)
+        let places = .places
+        spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
+        spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
+        spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1)
+        spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1)
         gpu.clear(&mut .oxygen_change)
+        // What's dead sinks, and so feeds the deep, where no light does.
+        let now = .detritus.plain()
+        let mut next = .spare.plain()
+        gpu.fill(&mut next, (i) => {
+            let here = now.clamped(i)
+            let left = here - sinking(&places, i, here)
+            let over = beside(i, 3, 1)
+            if over < CELLS { left + sinking(&places, over, now.clamped(over)) } else { left }
+        })
+        mem::swap(&mut .detritus, &mut .spare)
         gpu.clear(&mut .nutrient_change)
         gpu.clear(&mut .detritus_change)
     }
 }
 
-fn spread(gpu: &mut wgpu::Gpu, what: &mut gpu::Atomic<u32>, spare: &mut gpu::Atomic<u32>, share: u32) {
+/// Evens `what` out between cells `stride` apart, `1 / share` of each going each way. None goes through rock.
+fn spread(
+    gpu: &mut wgpu::Gpu
+    places: &gpu::Buffer<Place>
+    what: &mut gpu::Atomic<u32>
+    spare: &mut gpu::Atomic<u32>
+    share: u32
+    stride: usize
+) {
     let now = what.plain()
     let mut next = spare.plain()
+    let places = *places
     gpu.fill(&mut next, (i) => {
-        let x = i % FIELD
-        let y = i / FIELD
-        let left = now.clamped(y * FIELD + (x + FIELD - 1) % FIELD)
-        let right = now.clamped(y * FIELD + (x + 1) % FIELD)
-        let up = now.clamped((y + FIELD - 1) % FIELD * FIELD + x)
-        let down = now.clamped((y + 1) % FIELD * FIELD + x)
-        let here = now.clamped(i)
+        let mut here = now.clamped(i)
+        if solid(&places, i) { return here }
         let share = share.max(1)
-        here - here / share * 4 + left / share + right / share + up / share + down / share
+        let gives = here / share
+        for side in 0..4 {
+            let other = beside(i, side, stride)
+            if other < CELLS && !solid(&places, other) { here = here - gives + now.clamped(other) / share }
+        }
+        here
     })
     mem::swap(what, spare)
 }

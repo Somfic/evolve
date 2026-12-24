@@ -13,11 +13,13 @@ pub fn colour_of(kind: u32) -> Vec3 = match kind {
     8 => vec3(0.68, 0.52, 0.96)
     9 => vec3(0.16, 0.74, 0.74)
     10 => vec3(0.36, 0.56, 0.95)
-    _ => vec3(0.94, 0.72, 0.64)
+    11 => vec3(0.94, 0.72, 0.64)
+    12 => vec3(0.88, 0.36, 0.76)
+    _ => vec3(0.80, 0.86, 0.46)
 }
 
 /// A number from 0 to 1 for each whole place, and blended between them.
-fn grain(p: Vec2, salt: u32) -> f32 {
+pub fn grain(p: Vec2, salt: u32) -> f32 {
     let low = vec2(p.x.floor(), p.y.floor())
     let part = p - low
     let ease = part * part * (vec2(3.0) - part * 2.0)
@@ -49,6 +51,8 @@ fn profile(kind: u32, s: f32) -> f32 = match kind {
     7 => 1.0 - 0.5 * s
     8 => 1.0 - 0.7 * s
     9 => 0.45 + 0.75 * ((0.08 + 0.84 * s) * f32::PI).sin()
+    13 => 0.75 + 0.45 * (s * f32::PI).sin()
+    12 => 1.15 - 1.05 * s
     11 => 0.80 + 0.30 * (s * f32::PI).sin()
     10 => 0.30 + 0.95 * s.sqrt()
     _ => 1.0
@@ -77,7 +81,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         let along = part.to * scale - from
         let length = along.length.max(0.001)
         // Threads are drawn a little thicker than they are, to be seen.
-        let radius = if part.kind == WHIP || part.kind == FEELER || part.kind == GILL {
+        let radius = if part.kind == WHIP || part.kind == FEELER || part.kind == GILL || part.kind == SPIKE {
             (part.radius * scale).max(pixel * 0.8).max(if part.kind == GILL { 0.12 } else { 0.05 })
         } else {
             part.radius * scale
@@ -165,6 +169,19 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
             let ray = ((across * 15.7).cos() * 0.5 + 0.5).smoothstep(0.80, 0.99)
             let web = vec3(0.20, 0.38, 0.80).mix(vec3(0.42, 0.72, 1.0), s).mix(ground, 0.35)
             skin = skin.mix(web.mix(vec3(0.80, 0.90, 1.0), ray * (0.85 - 0.45 * s)), clear)
+        }
+        if part.kind == FLOAT {
+            // A thin bladder full of air: light comes through, more at its rim.
+            let out = (y.abs() / wide.max(0.01)).min(1.0)
+            let film = vec3(0.86, 0.93, 0.62).mix(vec3(0.60, 0.70, 0.26), out.smoothstep(0.55, 1.0)).mix(ground, 0.30)
+            let gleam = 1.0 - (vec2(s - 0.35, y / radius.max(0.05) + 0.35).length).smoothstep(0.05, 0.30)
+            skin = skin.mix(film.mix(vec3(1.0), gleam * 0.8), clear)
+        }
+        if part.kind == SPIKE {
+            // Horn, ringed at its root, that turns to a bright warning at its point.
+            let ring = (s * length / radius.max(0.05) * 3.0).sin() * 0.5 + 0.5
+            let horn = vec3(0.93, 0.87, 0.74) * (0.72 + 0.28 * ring.mix(1.0, s))
+            skin = skin.mix(horn.mix(vec3(0.95, 0.20, 0.66), s.smoothstep(0.35, 0.95)), clear)
         }
         if part.kind == BRAIN {
             // Winding folds, dark between them, and a cleft that parts it in two halves.
