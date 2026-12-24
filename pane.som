@@ -134,7 +134,9 @@ impl Portrait {
             " Its brain has {cells} {if cells == 1 { "cell" } else { "cells" }}."
         }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
-        let guard = if .traits.holdfast > 0.0 { "{guard} It can grip rock." } else { guard }
+        let guard = if .traits.holdfast > 0.0 { "{guard} It can grip rock, and grow on what lies there." } else {
+            guard
+        }
         let guard = if .traits.spike > 0.0 { "{guard} Its spikes hurt whoever bites it." } else { guard }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
@@ -174,7 +176,7 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     11 => ("Brain", "Thinks: more of it has more cells")
     12 => ("Spike", "Hurts whoever bites it")
     13 => ("Float", "A bladder of air, that lifts it")
-    _ => ("Holdfast", "Grips rock, so that it can stand")
+    _ => ("Holdfast", "Grips rock, and feeds on the ground")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.

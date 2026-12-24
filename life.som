@@ -14,6 +14,8 @@ pub @const FOUNDERS: usize = 1024
 /// Uptake for each unit of area, a tick.
 @const NUTRIENT_RATE: f32 = 40.0
 @const DETRITUS_RATE: f32 = 40.0
+/// What a unit of holdfast that grips draws out of what lies on the ground there: to grow with, like nutrients, not to live on.
+@const ROOT_RATE: f32 = 300.0
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
 @const BITE_RATE: f32 = 250.0
 @const ARMOUR_KEEPS: f32 = 0.9
@@ -59,6 +61,8 @@ pub @const FOUNDERS: usize = 1024
 /// Water is thick to what's smaller than this: it hardly rises or sinks.
 @const HEFTY: f32 = 3.0
 @const RIGHTING: f32 = 0.6
+/// How near rock the end of a holdfast has to be to grip it.
+@const GRIP_ROOM: f32 = 0.7
 /// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
 @const SLIPS: f32 = 0.04
 /// The fastest anything goes, and turns, in a tick.
@@ -163,6 +167,8 @@ pub struct Wants {
     pub leaf: f32
     pub nutrient: u32
     pub detritus: u32
+    /// From the ground, if it grips it.
+    pub root: u32
 }
 
 /// How much of its body is grown, 0 to 1.
@@ -180,11 +186,24 @@ pub fn wants(c: Creature, traits: Traits) -> Wants {
     let room = (full(traits) - c.matter as f32).max(0.0)
     // Growing from nutrients is paid for with energy, but not what it needs to get through a night.
     let affordable = (c.energy as f32 - traits.area * size * STORE * KEPT).max(0.0) * 0.5
+    let nutrient = (leaf * NUTRIENT_RATE).min(room).min(affordable) as u32
+    let spare = (room.min(affordable) - nutrient as f32).max(0.0)
     Wants {
         leaf
-        nutrient: (leaf * NUTRIENT_RATE).min(room).min(affordable) as u32
+        nutrient
+        root: (traits.holdfast * size * ROOT_RATE).min(spare) as u32
         detritus: (traits.absorber * size * DETRITUS_RATE) as u32
     }
+}
+
+/// The cell whose ground creature `c` has its holdfast in; `CELLS` if it grips nothing.
+fn ground_of(places: &gpu::Buffer<Place>, c: Creature, body: Traits) -> usize {
+    if body.holdfast <= 0.0 { return CELLS }
+    let foot = turned(body.foot * scale_of(c, body), c.heading)
+    let place = place_at(places, wrapped(c.pos + foot))
+    if place.depth <= 0.0 || place.rock >= GRIP_ROOM { return CELLS }
+    // What has settled lies on the rock, not in it: a little back along itself.
+    cell_of(wrapped(c.pos + foot - foot / foot.length.max(0.01) * 3.0))
 }
 
 /// What part of what's asked for is given, `asked` being what all ask together: a hair less than there is, so that
@@ -198,6 +217,7 @@ pub fn share_of(there: u32, asked: u32) -> f32 = if asked <= there { 1.0 } else 
 pub struct Got {
     pub light: f32
     pub nutrient: u32
+    pub root: u32 = 0
     pub detritus: u32
     pub flesh: u32
     pub stolen: u32
@@ -226,17 +246,18 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     let room = (full(traits) as u32).max(c.matter) - c.matter
     // Half of what's eaten is built in while there's room, the rest burned.
     let eaten = got.detritus + got.flesh
-    let built = (eaten / 2).min(room - got.nutrient.min(room))
+    let grown_by = got.nutrient + got.root
+    let built = (eaten / 2).min(room - grown_by.min(room))
     let burned = eaten - built
     let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
     let effort = got.effort * EFFORT
     let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
     let upkeep = traits.upkeep * size * (if got.ill { 1.0 + FEVER } else { 1.0 })
-    let spent = (upkeep + effort - spared).ceil() as u32 + got.nutrient
+    let spent = (upkeep + effort - spared).ceil() as u32 + grown_by
     let held = c.energy + gained
     let most = (traits.area * size * STORE) as u32
     Day {
-        matter: c.matter + got.nutrient + built
+        matter: c.matter + grown_by + built
         energy: (held - spent.min(held)).min(most)
         burned
         breathed: spared as u32
@@ -933,7 +954,7 @@ impl Life {
         let (nutrient_change, detritus_change) = (.water.nutrient_change, .water.detritus_change)
 
         // Everyone asks: for light, for food, and, if they're ready, for a place for a child.
-        let (starts, near) = (.where_.starts, .where_.near)
+        let (starts, near, places) = (.where_.starts, .where_.near, .water.places)
         gpu.each(SLOTS, (n) => {
             if n as u32 < starts.clamped(SQUARES * SQUARES) {
                 let i = near.clamped(n).slot as usize
@@ -946,6 +967,8 @@ impl Life {
                     nutrient_asked.add(cell, want.nutrient)
                     detritus_asked.add(cell, want.detritus)
                 }
+                let ground = ground_of(&places, c, body)
+                if ground < CELLS && ground < detritus_asked.len { detritus_asked.add(ground, want.root) }
                 if ready(c, body) {
                     let slot = cradle(i, tick, seed)
                     if now.clamped(slot).matter == 0 && slot < claims.len { claims.max(slot, i as u32 + 1) }
@@ -1212,6 +1235,13 @@ impl Life {
             got.detritus = (
                 want.detritus as f32 * share_of(detritus.clamped(cell), detritus_total.clamped(cell))
             ) as u32
+            let ground = ground_of(&places, c, body)
+            if ground < CELLS {
+                got.root = (
+                    (want.root as f32 * share_of(detritus.clamped(ground), detritus_total.clamped(ground))) as u32
+                )
+                    .min(left.energy / 2 - got.nutrient.min(left.energy / 2))
+            }
             if act.target != 0 {
                 let j = (act.target - 1) as usize
                 let prey = now.clamped(j)
@@ -1234,6 +1264,7 @@ impl Life {
                 let corpse = if dies { day.matter as i32 } else { 0 }
                 detritus_change.add(cell, corpse + torn as i32 - got.detritus as i32)
             }
+            if ground < detritus_change.len && got.root > 0 { detritus_change.add(ground, -(got.root as i32)) }
             if cell < oxygen_change.len {
                 oxygen_change.add(cell, (got.light * LIGHT_YIELD) as i32 - day.breathed as i32)
             }
@@ -1281,7 +1312,10 @@ impl Life {
             // What sinks lies on what it touches. A holdfast grips it, so that what's lighter than water stands up from there.
             let scale = scale_of(c, body)
             let foot = c.pos + turned(body.foot * scale, c.heading)
-            let grips = deep > 0.0 && fast < 0.01 && body.holdfast > 0.0 && place_at(&places, wrapped(foot)).rock < 0.7
+            let grips = deep > 0.0
+                && fast < 0.01
+                && body.holdfast > 0.0
+                && place_at(&places, wrapped(foot)).rock < GRIP_ROOM
             let holds = grips || deep > 0.0 && fast < 0.01 && body.lift <= 0.0 && place.rock < room_of(c, body) + 0.4
             let slips = if holds { SLIPS } else { 1.0 }
             after.spun = turn.clamp(-FASTEST_TURN, FASTEST_TURN) + (random.next() - 0.5) * (0.1 * loose * slips)

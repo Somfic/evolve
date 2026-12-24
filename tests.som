@@ -725,6 +725,59 @@ fn nights_are_dark_and_plants_live_through_them() {
 }
 
 @test
+fn a_holdfast_grows_on_what_lies_on_the_ground() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut grew = [0.0; 2]
+    for rooted, k in [false, true] {
+        let mut life = Life::new(&mut gpu, 1, Rules { mutation: false, disease: false, nights: false })
+        let mut plant = cell_with(
+            &[
+                Segment {
+                    kind: if rooted { HOLDFAST } else { ARMOUR }
+                    parent: 0
+                    angle: f32::PI
+                    length: 0.6
+                    width: 0.6
+                    mirror: 0
+                }
+            ]
+        )
+        plant.segments[0].kind = LEAF
+        let body = gpu.upload(&[plant])
+        gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
+        gpu.fill(&mut life.traits, (_i) => body.clamped(0).grown().traits(0.0))
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = body.clamped(0).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        let (places, traits) = (life.water.places, life.traits)
+        // Upright on the reef, where it's light, and with mud.
+        let mut mud = life.water.detritus.plain()
+        gpu.fill(&mut mud, (_i) => 9000)
+        let mut poor = life.water.nutrient.plain()
+        gpu.fill(&mut poor, (_i) => 0)
+        gpu.fill(&mut life.creatures, (i) => {
+            if i >= 100 { return NOBODY }
+            let mut at = vec2(i as f32 * 10.24 + 2.0, 5.0)
+            for _ in 0..4000 { if place_at(&places, at).rock > 0.3 { at.y += 0.25 } }
+            let up = f32::PI * -0.5
+            let c = Creature { matter: 6000, energy: 12000, heading: up, parent: 9, parent_born: 99, ..NOBODY }
+            let t = traits.clamped(0)
+            if at.y > 130.0 { return NOBODY }
+            Creature { pos: at - turned(t.foot * scale_of(c, t), up), ..c }
+        })
+        life.find(&mut gpu)
+        let before = life.census(&mut gpu)
+        run(&mut life, &mut gpu, 40)
+        let after = life.census(&mut gpu)
+        assert(before.alive > 10 && after.alive >= before.alive, "{before.alive} stand on the reef, then {after.alive}")
+        assert(after.all_matter() == before.all_matter(), "with no matter made or lost")
+        grew[k] = (after.matter as f64 - before.matter as f64) as f32
+    }
+    assert(grew[1] > grew[0] + 10000.0, "with holdfasts they grow more: {grew[0]}, {grew[1]}")
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()
