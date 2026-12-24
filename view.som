@@ -266,10 +266,10 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
                 let i = seen.near.clamped(n as usize).slot as usize
                 let c = seen.creatures.clamped(i)
                 let way = way_to(c.pos - c.moved * seen.behind, pos)
-                continue if way.length > REACH + pixel
+                continue if way.length > REACH + 2.5 + pixel
                 let body = seen.traits.clamped(i)
                 let reach = body.reach * scale_of(c, body)
-                continue if way.length > reach * 1.2 + pixel * 1.5 + 0.4
+                continue if way.length > reach * 1.2 + pixel * 1.5 + (if body.grips > 0.0 { 2.6 } else { 0.4 })
                 let drawn = creature_look(seen, i, c, body, way, pixel, colour)
                 colour = drawn
                 if seen.followed == i as u32 + 1 {
@@ -436,7 +436,7 @@ pub fn watch() {
     let mut followed: u32? = none
     let mut last = NO_PORTRAIT
     // Its nerves, and whose they are.
-    let mut wires = [0.0; 405]
+    let mut wires = [0.0; 432]
     let mut wired: (u32, u32) = (0, 0)
     let mut sensing: gpu::Buffer<Perceived> = gpu.buffer(1)
     let mut noticed = NO_PORTRAIT

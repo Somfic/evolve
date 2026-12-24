@@ -16,7 +16,7 @@ pub @const REACH: f32 = 8.0
 @const PUSH: f32 = 0.5
 /// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
 /// body no faster than that, and one with much drag hardly at all.
-@const GRIP: f32 = 0.6
+@const GRASP: f32 = 0.6
 pub @const LASH: f32 = 0.3
 /// How much harder a muscle or whip pushes with a fin at its end, as a fish's tail does: this times how big the fin is next to
 /// it, up to twice as hard. It takes no more energy: to push more water back more slowly wastes less. On a whip it holds on
@@ -55,8 +55,10 @@ pub struct Traits {
     pub spike: f32
     pub float: f32
     pub holdfast: f32
-    /// The end of its holdfast, by which it stands.
+    /// The end of its first grip, by which it stands or hangs on, the end of its second, by which it's held, and how many it has.
     pub foot: Vec2
+    pub hand: Vec2
+    pub grips: f32
     /// How hard water lifts all of it, and that times how far each part is from its middle: what turns the light side up.
     pub lift: f32
     pub heave: Vec2
@@ -183,6 +185,8 @@ impl Shape {
             float: 0.0
             holdfast: 0.0
             foot: vec2(0.0, 0.0)
+            hand: vec2(0.0, 0.0)
+            grips: 0.0
             lift: 0.0
             heave: vec2(0.0, 0.0)
             force: 0.0
@@ -209,9 +213,13 @@ impl Shape {
             let way = along / length.max(0.0001)
             areas[kind] = areas[kind] + area
             t.area += area
-            if p.kind == HOLDFAST && t.holdfast == 0.0 {
-                t.holdfast = area
-                t.foot = p.to
+            // The first grip is what it holds on with, and the second, if there is one, what another can hold on to.
+            if p.kind == GRIP {
+                if t.grips == 0.0 {
+                    t.holdfast = area
+                    t.foot = p.to
+                } else if t.grips == 1.0 { t.hand = p.to }
+                t.grips += 1.0
             }
             t.lift += area * LIFT[kind]
             t.heave = t.heave + middle * (area * LIFT[kind])
@@ -223,7 +231,7 @@ impl Shape {
             if p.kind == MUSCLE || p.kind == WHIP {
                 // It beats against the water at its far end, which pushes the body the other way.
                 let more = 1.0 + (.fins_at(p.to) / area.max(0.001) * TAIL_FIN).min(MOST_FIN)
-                let grip = if p.kind == WHIP { length * GRIP * more } else { 0.0 }
+                let grip = if p.kind == WHIP { length * GRASP * more } else { 0.0 }
                 t.drag = t.drag + vec2(way.x.abs(), way.y.abs()) * grip
                 let force = if p.kind == WHIP { grip * LASH } else { area * PUSH * more }
                 t.force += force / more

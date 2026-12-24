@@ -37,6 +37,8 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         heave: vec2(0.0, 0.0)
         holdfast: 0.0
         foot: vec2(0.0, 0.0)
+        hand: vec2(0.0, 0.0)
+        grips: 0.0
         force: 0.0
         area: 0.0
         weight: 0.0
@@ -75,11 +77,11 @@ impl Portrait {
     }
 
     /// The nerves of the creature in `slot`, waiting for the GPU.
-    pub fn wires(gpu: &mut wgpu::Gpu, life: &Life, slot: u32) -> [f32; 405] {
+    pub fn wires(gpu: &mut wgpu::Gpu, life: &Life, slot: u32) -> [f32; 432] {
         let from = life.wires
         let mut room: gpu::Buffer<f32> = gpu.buffer(WIRES)
         gpu.fill(&mut room, (k) => from.clamped(slot as usize * WIRES + k))
-        let mut read = [0.0; 405]
+        let mut read = [0.0; 432]
         gpu.read(&room, &mut read)
         read
     }
@@ -134,7 +136,11 @@ impl Portrait {
             " Its brain has {cells} {if cells == 1 { "cell" } else { "cells" }}."
         }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
-        let guard = if .traits.holdfast > 0.0 { "{guard} It can grip rock, and grow on what lies there." } else {
+        let guard = if .traits.holdfast > 0.0 {
+            if .traits.grips > 1.0 {
+                "{guard} It can grip rock and grow on what lies there, and others can hold on to it."
+            } else { "{guard} It can hold on to rock, and grow on what lies there, or to another's grip." }
+        } else {
             guard
         }
         let guard = if .traits.spike > 0.0 { "{guard} Its spikes hurt whoever bites it." } else { guard }
@@ -148,6 +154,7 @@ impl Portrait {
     /// What it's doing this moment.
     pub fn doing(&self) -> string {
         if .creature.hurt > 0.0 { return "Being bitten!" }
+        if .creature.height > 0 { return "Holding on to another, {.creature.height} up in its colony" }
         if .creature.ill > 0 { return "Ill, for {.creature.ill} more ticks" }
         if .act.target != 0 { return "Biting another creature" }
         let size = grown(.creature, .traits)
@@ -176,7 +183,7 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     11 => ("Brain", "Thinks: more of it has more cells")
     12 => ("Spike", "Hurts whoever bites it")
     13 => ("Float", "A bladder of air, that lifts it")
-    _ => ("Holdfast", "Grips rock, and feeds on the ground")
+    _ => ("Grip", "Holds on to rock, or another grip")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -364,7 +371,7 @@ pub struct Panels {
     /// Its slot.
     pub slot: u32
     pub followed: Portrait?
-    pub wires: [f32; 405]
+    pub wires: [f32; 432]
     /// What it perceives, and the creature it sees, if it does.
     pub perceived: Perceived
     pub noticed: Portrait
@@ -748,7 +755,7 @@ fn family(ctx: Ctx, tree: &Taxonomy, species: u32) {
 }
 
 /// Its genome: a block for each gene of the body, and a square for each wire of the brain.
-fn genome(ctx: Ctx, genome: &Genome, wires: &[f32; 405]) {
+fn genome(ctx: Ctx, genome: &Genome, wires: &[f32; 432]) {
     titled(
         ctx
         "Its genome"

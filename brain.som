@@ -34,7 +34,7 @@ struct Knot {
 /// How clearly what has nothing to do with the place pointed at is drawn.
 @const FADED: f32 = 0.10
 
-@const NERVES: usize = 405
+@const NERVES: usize = 432
 @const KNOTS: usize = 32
 /// No place in particular.
 @const NOWHERE: usize = 1000
@@ -44,7 +44,7 @@ fn heard_at(from: usize) -> Vec2 = vec2(6.0, (from as f32 + 0.5) * HEARD_ROW)
 pub fn kept_at(to: usize) -> Vec2 = {
     vec2(BRAIN_WIDE * (if to % 2 == 0 { 0.44 } else { 0.68 }), BRAIN_HIGH * (0.08 + 0.076 * ((to * 5) % 12) as f32))
 }
-pub fn decided_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE - 6.0, BRAIN_HIGH * (0.2 + 0.3 * to as f32))
+pub fn decided_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE - 6.0, BRAIN_HIGH * (0.12 + 0.25 * to as f32))
 
 /// Places are numbered as what's heard is, senses and then cells, with the decisions after those. Which one `mouse` is on, in
 /// points from the picture's top left, in a brain of `cells`: the names beside the picture count too.
@@ -78,7 +78,7 @@ impl BrainView {
         &mut self
         gpu: &mut wgpu::Gpu
         p: &Portrait
-        wires: &[f32; 405]
+        wires: &[f32; 432]
         senses: Senses
         time: f32
         pointed: usize?
@@ -86,7 +86,7 @@ impl BrainView {
         let one = pointed else NOWHERE
         let clear = (from: usize, to: usize) => if one == NOWHERE || from == one || to == one { 1.0 } else { FADED }
         // Whether a place has a nerve to or from the one pointed at.
-        let mut met = [one == NOWHERE; 30]
+        let mut met = [one == NOWHERE; 31]
         if one < met.len { met[one] = true }
         for from in 0..HEARS {
             for to in 0..MEMORY {
@@ -145,7 +145,12 @@ impl BrainView {
             }
         }
         for to in 0..cells { knots.push(Knot { at: kept_at(to), now: thought.memory[to], lit: shown(SENSES + to) }) }
-        for decided, to in [thought.right, thought.left, if thought.bite > 0.0 { 1.0 } else { 0.0 }] {
+        for decided, to in [
+            thought.right
+            thought.left
+            if thought.bite > 0.0 { 1.0 } else { 0.0 }
+            if thought.loose >= 0.5 { 1.0 } else { 0.0 }
+        ] {
             knots.push(Knot { at: decided_at(to), now: decided, lit: shown(HEARS + to) })
         }
         let (many, all) = (nerves.len, knots.len)

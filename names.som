@@ -15,7 +15,7 @@
     "brain"
     "spike"
     "float"
-    "holdfast"
+    "grip"
 ]
 
 /// How a body is built, as far as names and kinship go by it: what part of its area is each kind, and so on.
@@ -140,7 +140,7 @@ fn nouns(kind: usize) -> string = match kind {
     11 => "brain thinker mind sage"
     12 => "spike thorn quill urchin"
     13 => "float bladder bubble balloon"
-    _ => "root holdfast anchor grip"
+    _ => "root grip anchor clinger"
 }
 
 /// What there's second most of, before a noun.

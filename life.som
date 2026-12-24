@@ -61,8 +61,15 @@ pub @const FOUNDERS: usize = 1024
 /// Water is thick to what's smaller than this: it hardly rises or sinks.
 @const HEFTY: f32 = 3.0
 @const RIGHTING: f32 = 0.6
+/// What part of the difference between two that hold on to each other goes from one to the other each tick.
+@const SHARED: f32 = 0.05
+/// A grip lets go when it's pulled further than this from what it holds, and takes hold of another as near as that.
+@const TORN: f32 = 2.5
+@const REACHED: f32 = 0.6
+/// No colony is higher than this. It also undoes one that has come to hold on to itself.
+@const HIGHEST: u32 = 60
 /// How near rock the end of a holdfast has to be to grip it.
-@const GRIP_ROOM: f32 = 0.7
+pub @const GRIP_ROOM: f32 = 0.7
 /// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
 @const SLIPS: f32 = 0.04
 /// The fastest anything goes, and turns, in a tick.
@@ -113,6 +120,16 @@ pub struct Creature {
     /// what it's had, and is safe from. `HEALTHY` before it ever was ill.
     pub ill: u32
     pub strain: u32
+    /// The slot of who it holds on to by its grip, and 1, and when that one was born; 0 if it's nobody. `height` is how many there
+    /// are below it in its colony, down to the one that holds on to none.
+    pub held: u32
+    pub held_born: u32
+    pub height: u32
+    /// The slot of that lowest one, and 1: which colony it's of. Its own if it holds on to nobody.
+    pub colony: u32
+    /// How much drag, and lift, all those have that hang on to it, and on to them.
+    pub load: f32
+    pub hoist: f32
     /// The slot of the other whose genes it has too, and 1; 0 if it has only its parent's.
     pub other: u32
     /// How far others are inside of it, by which it knows there's no room.
@@ -151,6 +168,12 @@ pub @const NOBODY: Creature = Creature {
     parent_born: 0
     ancestor: 0
     generation: 0
+    held: 0
+    held_born: 0
+    height: 0
+    colony: 0
+    load: 0.0
+    hoist: 0.0
     ill: 0
     strain: HEALTHY
     other: 0
@@ -270,9 +293,38 @@ pub fn ready(c: Creature, traits: Traits) -> bool {
     c.matter as f32 >= full(traits) * 0.98 && c.energy as f32 >= traits.area * STORE * 0.1 && c.squeezed < CROWDED
 }
 
-/// Whether one is the other's child: the only kin a creature knows, and doesn't bite.
+/// Whether one is the other's child, or holds on to it: the only ones a creature knows, and doesn't bite.
 fn related(a: Creature, i: usize, b: Creature, j: usize) -> bool {
-    a.parent as usize == j && a.parent_born == b.born || b.parent as usize == i && b.parent_born == a.born
+    holds_on(a, b, j)
+        || holds_on(b, a, i)
+        || a.parent as usize == j && a.parent_born == b.born
+        || b.parent as usize == i && b.parent_born == a.born
+}
+
+/// Whether `a` holds on to `b`, who is in slot `j`.
+fn holds_on(a: Creature, b: Creature, j: usize) -> bool = a.held == j as u32 + 1
+    && a.held_born == b.born
+    && b.matter > 0
+
+/// What one of a colony gives the next a tick: energy, and matter it doesn't need for its own body, from whoever is fuller. Both
+/// work it out, and come to the same.
+@Copy
+struct Passed {
+    energy: i32
+    matter: i32
+}
+
+fn passed(a: Creature, its: Traits, b: Creature, others: Traits) -> Passed {
+    let room = (c: Creature, t: Traits) => (t.area * grown(c, t) * STORE).max(1.0)
+    let (mine, yours) = (room(a, its), room(b, others))
+    let level = a.energy as f32 / mine - b.energy as f32 / yours
+    let energy = level * mine.min(yours) * SHARED
+    // Only what's more than a whole body, which a child is to be made of, and only as far as there's room.
+    let (much, little) = (a.matter as f32 / full(its), b.matter as f32 / full(others))
+    let more = (much - little) * full(its).min(full(others)) * SHARED
+    let extra = if more > 0.0 { a.matter as f32 - full(its) * 0.5 } else { b.matter as f32 - full(others) * 0.5 }
+    let matter = more.clamp(-extra.max(0.0) * 0.2, extra.max(0.0) * 0.2)
+    Passed { energy: energy.clamp(b.energy as f32 * -0.2, a.energy as f32 * 0.2) as i32, matter: matter as i32 }
 }
 
 /// The way from `a` to `b`, the short way round the sea.
@@ -330,6 +382,36 @@ fn caught(a: &Around, i: usize, me: Creature, body: Traits, guard: u32, tick: u3
     found
 }
 
+/// Whose free grip creature `i`, which holds on to nothing yet, has its own at, and 1; 0 for nobody. Of several, the nearest.
+fn reached(a: &Around, held_by: &gpu::Buffer<u32>, i: usize, me: Creature, body: Traits, later: bool) -> u32 {
+    if body.grips < 1.0 || me.held != 0 || ground_of(&a.places, me, body) < CELLS { return 0 }
+    let foot = me.pos + turned(body.foot * scale_of(me, body), me.heading)
+    let mut best = REACHED
+    let mut found: u32 = 0
+    for dy in 0..3 {
+        for dx in 0..3 {
+            let at = square(foot, dx - 1, dy - 1)
+            for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
+                let j = a.near.clamped(n as usize).slot as usize
+                let its = a.traits.clamped(j)
+                continue if j == i || its.grips < 2.0 || held_by.clamped(j) != 0
+                let other = a.creatures.clamped(j)
+                // Not of its own colony: that would close it into a ring.
+                continue if other.colony == i as u32 + 1
+                // Nor may two take hold of each other at once: each time only those of a later colony of an earlier one's, or
+                // the other way round.
+                continue if (other.colony < me.colony) == later
+                let far = way_to(foot, other.pos + turned(its.hand * scale_of(other, its), other.heading)).length
+                if far < best || far == best && j as u32 + 1 < found {
+                    best = far
+                    found = j as u32 + 1
+                }
+            }
+        }
+    }
+    found
+}
+
 /// How far apart two bodies stay goes by this: about as wide as a round one of its size.
 mod fn room_of(c: Creature, body: Traits) -> f32 = (body.area * grown(c, body) / f32::PI).sqrt() * ROOM
 
@@ -354,6 +436,10 @@ fn jostled(a: &Around, acts: &gpu::Buffer<Act>, i: usize, me: Creature, body: Tr
                 let far = way.length
                 let into = wide + it.wide - far
                 continue if into <= 0.0 || it.slot + 1 == bites || acts.clamped(it.slot as usize).target == i as u32 + 1
+                if me.held == it.slot + 1 || body.grips > 1.0 {
+                    let other = a.creatures.clamped(it.slot as usize)
+                    continue if holds_on(me, other, it.slot as usize) || holds_on(other, me, i)
+                }
                 inside += (into / (wide + it.wide).max(0.01) * NUDGE) as u32
                 // Two in the very same place part by who they are.
                 let out = if far > 0.001 { way / far } else { toward(i as f32) }
@@ -427,6 +513,10 @@ pub struct Life {
     leavers: gpu::Atomic<u32>
     /// How many were alive as the tick began.
     lasting: gpu::Atomic<u32>
+    /// Who holds on to each, and 1; 0 for nobody.
+    hands: gpu::Atomic<u32>
+    /// Whom each takes hold of this tick, and 1.
+    taken_hold: gpu::Buffer<u32>
     /// How far each is pushed by those it's in the way of.
     pushes: gpu::Buffer<Vec3>
     /// What each falls ill with this tick.
@@ -761,6 +851,8 @@ impl Life {
             leavers: gpu.atomics(1)
             lasting: gpu.atomics(1)
             pushes: gpu.buffer(SLOTS)
+            hands: gpu.atomics(SLOTS)
+            taken_hold: gpu.buffer(SLOTS)
             fallen: gpu.buffer(SLOTS)
             leaf_asked: gpu.atomics(CELLS)
             nutrient_asked: gpu.atomics(CELLS)
@@ -868,7 +960,7 @@ impl Life {
         let order = .where_.order.plain()
         let rows = .where_.rows
         let (claims, leaf_asked, bite_asked, bitten) = (.claims, .leaf_asked, .bite_asked, .bitten)
-        let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
+        let (nutrient_asked, detritus_asked, hands) = (.nutrient_asked, .detritus_asked, .hands)
         let leavers = .leavers
         let near = .where_.near.scattered()
         gpu.each(SLOTS, (n) => {
@@ -885,6 +977,7 @@ impl Life {
             if n < detritus_asked.len { detritus_asked.set(n, 0) }
             if n < bite_asked.len { bite_asked.set(n, 0) }
             if n < bitten.len { bitten.set(n, 0) }
+            if n < hands.len { hands.set(n, 0) }
             if n < tally.len { tally.set(n, 0) }
             if n < placed.len { placed.set(n, 0) }
             if n < rows.len { rows.set(n, 0) }
@@ -954,6 +1047,7 @@ impl Life {
         let (nutrient_change, detritus_change) = (.water.nutrient_change, .water.detritus_change)
 
         // Everyone asks: for light, for food, and, if they're ready, for a place for a child.
+        let hands = .hands
         let (starts, near, places) = (.where_.starts, .where_.near, .water.places)
         gpu.each(SLOTS, (n) => {
             if n as u32 < starts.clamped(SQUARES * SQUARES) {
@@ -966,6 +1060,10 @@ impl Life {
                     leaf_asked.add(cell, (want.leaf * LEAF_PARTS) as u32)
                     nutrient_asked.add(cell, want.nutrient)
                     detritus_asked.add(cell, want.detritus)
+                }
+                if c.held != 0 {
+                    let j = (c.held - 1) as usize
+                    if holds_on(c, now.clamped(j), j) && j < hands.len { hands.max(j, i as u32 + 1) }
                 }
                 let ground = ground_of(&places, c, body)
                 if ground < CELLS && ground < detritus_asked.len { detritus_asked.add(ground, want.root) }
@@ -1004,6 +1102,7 @@ impl Life {
                 left: thought.left
                 memory: thought.memory
                 watched: perceived.seen
+                loose: thought.loose
             }
             if body.mouth > 0.0 && thought.bite > 0.0 {
                 let hold = touched(&around, i, c, body, tick, seed)
@@ -1061,6 +1160,26 @@ impl Life {
             })
         }
         let fallen = .fallen
+        // Those with a free grip take hold of another's, now and then.
+        let reaches = tick % ROUNDS == 2
+        let held_by = .hands.plain()
+        if reaches {
+            let taken_hold = .taken_hold.scattered()
+            gpu.each(SLOTS, (n) => {
+                if n as u32 >= around.starts.clamped(SQUARES * SQUARES) { return }
+                let i = around.near.clamped(n).slot as usize
+                let new = reached(
+                    &around
+                    &held_by
+                    i
+                    around.creatures.clamped(i)
+                    around.traits.clamped(i)
+                    tick / ROUNDS % 2 == 0
+                )
+                if i < taken_hold.len { taken_hold.set(i, new) }
+            })
+        }
+        let taken_hold = .taken_hold
 
         // Each child's genome: its parent's, mixed with another's, then changed a little. Apart from the rest, as the driver
         // takes ages to compile them all as one.
@@ -1168,6 +1287,19 @@ impl Life {
                 child.generation = parent.generation + 1
                 child.other = others.clamped(i)
                 child.diet = parent.diet
+                // Held by its parent's free grip, if both have one, and else set adrift.
+                let (its, own) = (traits.clamped(parent_slot), traits.clamped(i))
+                if its.grips > 1.0 && own.grips > 0.0 && held_by.clamped(parent_slot) == 0 && parent.height < HIGHEST {
+                    child.held = by
+                    child.held_born = parent.born
+                    child.height = parent.height + 1
+                    child.colony = parent.colony
+                    child.heading = parent.heading
+                    child.pos = wrapped(
+                        parent.pos
+                            + turned(its.hand * scale_of(parent, its) - own.foot * scale_of(child, own), parent.heading)
+                    )
+                }
                 count(child.pos)
                 if i < next.len { next.set(i, child) }
                 return
@@ -1203,6 +1335,35 @@ impl Life {
             left.hurt = (taken + torn) as f32 / c.matter as f32
             left.matter = c.matter - taken - torn
             left.energy = c.energy - ((c.energy as f32 * left.hurt).ceil() as u32).min(c.energy)
+
+            // What it gives those it's held by and holds on to, or gets of them: nothing while one of the two is bitten, bites or splits.
+            let below = (c.held.max(1) - 1) as usize
+            let above = (held_by.clamped(i).max(1) - 1) as usize
+            let mut under = NOBODY
+            let mut over = NOBODY
+            if c.held != 0 { under = now.clamped(below) }
+            if held_by.clamped(i) != 0 { over = now.clamped(above) }
+            let holding = c.held != 0 && holds_on(c, under, below) && held_by.clamped(below) == i as u32 + 1
+            let carrying = held_by.clamped(i) != 0
+            let calm = taken_from.clamped(i) == 0
+                && acts.clamped(i).target == 0
+                && !splits(i, c, body, &claimed, tick, seed)
+            let calm_below = taken_from.clamped(below) == 0
+                && acts.clamped(below).target == 0
+                && !splits(below, under, traits.clamped(below), &claimed, tick, seed)
+            let calm_above = taken_from.clamped(above) == 0
+                && acts.clamped(above).target == 0
+                && !splits(above, over, traits.clamped(above), &claimed, tick, seed)
+            if holding && calm && calm_below {
+                let gives = passed(under, traits.clamped(below), c, body)
+                left.energy = (left.energy as i32 + gives.energy) as u32
+                left.matter = (left.matter as i32 + gives.matter) as u32
+            }
+            if carrying && calm && calm_above {
+                let gives = passed(c, body, over, traits.clamped(above))
+                left.energy = (left.energy as i32 - gives.energy) as u32
+                left.matter = (left.matter as i32 - gives.matter) as u32
+            }
 
             let mut got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 }
             let cell = cell_of(c.pos)
@@ -1304,15 +1465,34 @@ impl Life {
             // Up and down are only in a sea with a bottom.
             let place = place_at(&places, c.pos)
             let deep = if place.depth > 0.0 { 1.0 } else { 0.0 }
+            // All that hangs on to it, it has to pull along, and is lifted by.
+            let over_body = traits.clamped(above)
+            if carrying {
+                after.load = (over_body.drag.x + over_body.drag.y + over.load).min(4000.0)
+                after.hoist = over_body.lift + over.hoist
+            } else {
+                after.load = 0.0
+                after.hoist = 0.0
+            }
+            let own_drag = body.drag.x + body.drag.y
+            let swim = swim * (own_drag / (own_drag + after.load))
             let rise = (
-                body.lift / (body.drag.x + body.drag.y) * RISING * size.sqrt() * (body.area * size / HEFTY).min(1.0)
+                (body.lift + after.hoist)
+                    / (own_drag + after.load)
+                    * RISING
+                    * size.sqrt()
+                    * (body.area * size / HEFTY).min(1.0)
             ).clamp(-0.3, 0.3) * deep
-            let right = -turned(body.heave, c.heading).x / body.spin_drag * RIGHTING * deep
+            // What pulls at its upper grip straightens it, up if it's lifted and down if it's weighed down.
+            let pulled = body.heave + (body.hand - body.foot) * after.hoist
+            let right = -turned(pulled, c.heading).x / body.spin_drag * RIGHTING * deep
             let turn = turn + right.clamp(-0.08, 0.08)
             // What sinks lies on what it touches. A holdfast grips it, so that what's lighter than water stands up from there.
             let scale = scale_of(c, body)
             let foot = c.pos + turned(body.foot * scale, c.heading)
             let grips = deep > 0.0
+                && act.loose < 0.5
+                && !holding
                 && fast < 0.01
                 && body.holdfast > 0.0
                 && place_at(&places, wrapped(foot)).rock < GRIP_ROOM
@@ -1321,7 +1501,26 @@ impl Life {
             after.spun = turn.clamp(-FASTEST_TURN, FASTEST_TURN) + (random.next() - 0.5) * (0.1 * loose * slips)
             after.heading = c.heading + after.spun
             after.heading = after.heading - (after.heading / (2.0 * f32::PI)).floor() * 2.0 * f32::PI
-            after.moved = if grips {
+            // One that holds on goes where the grip it holds goes, and turns about that.
+            let under_body = traits.clamped(below)
+            let anchor = under.pos + turned(under_body.hand * scale_of(under, under_body), under.heading)
+            let tight = holding && act.loose < 0.5 && way_to(foot, anchor).length < TORN && under.height < HIGHEST
+            after.colony = i as u32 + 1
+            if tight {
+                after.height = under.height + 1
+                after.colony = under.colony
+            } else {
+                after.held = 0
+                after.height = 0
+                if reaches && !grips && c.held == 0 && taken_hold.clamped(i) != 0 {
+                    let j = taken_hold.clamped(i)
+                    after.held = j
+                    after.held_born = now.clamped((j - 1) as usize).born
+                }
+            }
+            after.moved = if tight {
+                foot + way_to(foot, anchor) - turned(body.foot * scale, after.heading) - c.pos + pushed * SLIPS
+            } else if grips {
                 // It turns about its foot, which stays where it is.
                 foot - turned(body.foot * scale, after.heading) - c.pos + pushed * SLIPS
             } else {
@@ -1333,7 +1532,7 @@ impl Life {
             // What floats lies with its upper part out of the water.
             after.pos.y = after.pos.y.max(if body.lift > 0.0 { 0.0 } else { wide })
             // What grips stands as close as it does.
-            let into = (if grips { 0.0 } else { wide }) - place_at(&places, after.pos).rock
+            let into = (if grips || tight { 0.0 } else { wide }) - place_at(&places, after.pos).rock
             if into > 0.0 {
                 let push = way_out(&places, after.pos) * into.min(1.0)
                 after.moved = after.moved + push
@@ -1359,7 +1558,7 @@ impl Life {
         gpu.clear(&mut .counts)
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
-            if c.matter > 0 && counts.len >= 44 {
+            if c.matter > 0 && counts.len >= 48 {
                 let body = traits.clamped(i)
                 counts.add(0, 1)
                 counts.add(1, c.matter)
@@ -1383,6 +1582,9 @@ impl Life {
                 if body.float > 0.0 { counts.add(36, 1) }
                 if body.holdfast > 0.0 { counts.add(38, 1) }
                 if c.ill > 0 { counts.add(39, 1) }
+                if c.height > 0 { counts.add(41, 1) }
+                counts.max(42, c.height)
+                if body.grips > 1.0 { counts.add(43, 1) }
                 if c.strain != HEALTHY { counts.add(40, 1) }
                 if c.pos.y < 4.0 && body.leaf > 0.0 { counts.add(37, 1) }
                 if body.brain > 0.0 {
@@ -1416,14 +1618,14 @@ impl Life {
             }
         })
         gpu.each(CELLS, (i) => {
-            if counts.len >= 44 {
+            if counts.len >= 48 {
                 counts.add(12, nutrient.clamped(i))
                 counts.add(13, detritus.clamped(i))
                 counts.add(27, oxygen.clamped(i).min(AIRY))
                 counts.add(28, iron.clamped(i) / 16)
             }
         })
-        let mut n = [0 as u32; 44]
+        let mut n = [0 as u32; 48]
         gpu.read(&.counts.plain(), &mut n)
         let mut died = [0 as u32; 6]
         gpu.read(&.deaths.plain(), &mut died)
@@ -1451,6 +1653,9 @@ impl Life {
             spiky: n[35]
             floats: n[36]
             holdfasts: n[38]
+            holding: n[41]
+            highest: n[42]
+            two_grips: n[43]
             ill: n[39]
             been_ill: n[40]
             afloat: n[37]
@@ -1475,7 +1680,7 @@ impl Life {
     }
 }
 
-@const COUNTS: usize = 44
+@const COUNTS: usize = 48
 
 /// How much there is of everything. All the matter there is fits a `u32`, so every part of it does.
 @Copy
@@ -1505,6 +1710,10 @@ pub struct Census {
     /// How many have floats, and how many with leaves are at the surface.
     pub floats: u32
     pub holdfasts: u32
+    /// How many have two grips, how many hold on to another, and how high the highest colony is.
+    pub two_grips: u32
+    pub holding: u32
+    pub highest: u32
     /// How many are ill, and how many are or have been.
     pub ill: u32
     pub been_ill: u32
@@ -1554,7 +1763,7 @@ impl Census {
 
     /// How much oxygen there is, and who uses it.
     pub fn air(&self) -> string {
-        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}; spikes {.spiky}; floats {.floats}, leaves at the surface {.afloat}, holdfasts {.holdfasts}; ill {.ill}, ever {.been_ill}"
+        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}; brains {.brains}, that swim or bite {.minds}, cells {(.cells * 10.0).round() / 10.0}; spikes {.spiky}; floats {.floats}, leaves at the surface {.afloat}, grips {.holdfasts}, two {.two_grips}, holding on {.holding}, highest colony {.highest}; ill {.ill}, ever {.been_ill}"
     }
 
     /// How those that swim are.

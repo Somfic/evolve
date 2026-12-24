@@ -18,9 +18,11 @@ pub struct Act {
     pub memory: [f32; 12]
     /// The creature it looks at, and 1; 0 for none.
     pub watched: u32
+    /// Whether its grip lets go, from 0.5 on.
+    pub loose: f32
 }
 
-pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 12], watched: 0 }
+pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 12], watched: 0, loose: 0.0 }
 
 /// Where nerves are kept: in the world's buffer, or taken out of it.
 trait Nerves {
@@ -31,7 +33,7 @@ impl Nerves for gpu::Buffer<f32> {
     fn wire(&self, at: usize) -> f32 = .clamped(at)
 }
 
-impl Nerves for [f32; 405] {
+impl Nerves for [f32; 432] {
     fn wire(&self, at: usize) -> f32 = .get(at) else 0.0
 }
 
@@ -41,6 +43,7 @@ pub struct Thought {
     pub right: f32
     pub left: f32
     pub bite: f32
+    pub loose: f32
     pub memory: [f32; 12]
 }
 
@@ -62,7 +65,7 @@ pub fn think<N: Nerves>(nerves: &N, first: usize, senses: Senses, memory: [f32; 
     }
     // Decided by what's sensed and what's just been made of it.
     for i in 0..MEMORY { told[SENSES + i] = kept[i] }
-    let mut decided = [0.0; 3]
+    let mut decided = [0.0; 4]
     for to in 0..DECISIONS {
         let mut sum = 0.0
         for from in 0..HEARS {
@@ -71,5 +74,11 @@ pub fn think<N: Nerves>(nerves: &N, first: usize, senses: Senses, memory: [f32; 
         }
         decided[to] = sum
     }
-    Thought { right: decided[0].clamp(0.0, 1.0), left: decided[1].clamp(0.0, 1.0), bite: decided[2], memory: kept }
+    Thought {
+        right: decided[0].clamp(0.0, 1.0)
+        left: decided[1].clamp(0.0, 1.0)
+        bite: decided[2]
+        loose: decided[3]
+        memory: kept
+    }
 }

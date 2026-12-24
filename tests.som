@@ -14,12 +14,12 @@ fn run(life: &mut Life, gpu: &mut wgpu::Gpu, ticks: u32) {
 @Copy
 struct Heir {
     genome: Genome
-    wires: [f32; 405]
+    wires: [f32; 432]
 }
 
 impl Heir {
     fn first() -> Heir {
-        let mut wires = [0.0; 405]
+        let mut wires = [0.0; 432]
         for k in 0..WIRES { wires[k] = first_wire(k) }
         Heir { genome: Genome::luca(), wires }
     }
@@ -464,7 +464,7 @@ fn a_brain_has_as_many_cells_as_it_has_room_for() {
 
 @test
 fn a_cell_remembers_and_a_reflex_does_not() {
-    let mut wires: [f32; 405] = [0.0; 405]
+    let mut wires: [f32; 432] = [0.0; 432]
     // It hears pain, and itself, and pushes right.
     wires[remembering(7, 0)] = 1.0
     wires[remembering(SENSES, 0)] = 0.9
@@ -659,7 +659,7 @@ fn a_plant_stands_on_its_holdfast() {
     let mut life = Life::new(&mut gpu, 1, Rules { mutation: false, disease: false })
     let mut kelp = cell_with(
         &[
-            Segment { kind: HOLDFAST, parent: 0, angle: f32::PI, length: 0.8, width: 0.8, mirror: 0 }
+            Segment { kind: GRIP, parent: 0, angle: f32::PI, length: 0.8, width: 0.8, mirror: 0 }
             Segment { kind: LEAF, parent: 0, angle: 0.0, length: 1.5, width: 1.0, mirror: 0 }
             Segment { kind: FLOAT, parent: 2, angle: 0.0, length: 0.8, width: 0.8, mirror: 0 }
         ]
@@ -733,7 +733,7 @@ fn a_holdfast_grows_on_what_lies_on_the_ground() {
         let mut plant = cell_with(
             &[
                 Segment {
-                    kind: if rooted { HOLDFAST } else { ARMOUR }
+                    kind: if rooted { GRIP } else { ARMOUR }
                     parent: 0
                     angle: f32::PI
                     length: 0.6
@@ -775,6 +775,77 @@ fn a_holdfast_grows_on_what_lies_on_the_ground() {
         grew[k] = (after.matter as f64 - before.matter as f64) as f32
     }
     assert(grew[1] > grew[0] + 10000.0, "with holdfasts they grow more: {grew[0]}, {grew[1]}")
+}
+
+/// A leaf with a grip at each end, on the reef of sea 1 in thirty places, upright.
+fn planted(gpu: &mut wgpu::Gpu) -> Life {
+    let mut life = Life::new(gpu, 1, Rules { mutation: false, mixing: false, disease: false, nights: false })
+    let grip = Segment { kind: GRIP, parent: 0, angle: f32::PI, length: 0.5, width: 0.4, mirror: 0 }
+    let mut plant = cell_with(&[grip, Segment { angle: 0.0, ..grip }])
+    plant.segments[0] = Segment { kind: LEAF, parent: 0, angle: 0.0, length: 1.6, width: 0.9, mirror: 0 }
+    let body = gpu.upload(&[plant])
+    gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
+    gpu.fill(&mut life.wires, (k) => first_wire(k % WIRES))
+    gpu.fill(&mut life.traits, (_i) => body.clamped(0).grown().traits(1.5))
+    gpu.fill(&mut life.parts, (i) => {
+        let shape = body.clamped(0).grown()
+        shape.parts[i % SEGMENTS]
+    })
+    let (places, traits) = (life.water.places, life.traits)
+    gpu.fill(&mut life.creatures, (i) => {
+        if i >= 120 { return NOBODY }
+        let mut at = vec2(i as f32 * 8.5 + 2.0, 5.0)
+        for _ in 0..4000 { if place_at(&places, at).rock > 0.3 { at.y += 0.25 } }
+        if at.y > 130.0 { return NOBODY }
+        let up = f32::PI * -0.5
+        let t = traits.clamped(0)
+        let c = Creature {
+            matter: (t.weight * DENSITY * 1.5) as u32
+            energy: 9000
+            heading: up
+            parent: 9
+            parent_born: 99
+            ..NOBODY
+        }
+        Creature { pos: at - turned(t.foot * scale_of(c, t), up), ..c }
+    })
+    life.find(gpu)
+    life
+}
+
+@test
+fn those_with_two_grips_grow_into_colonies() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = planted(&mut gpu)
+    let before = life.census(&mut gpu)
+    run(&mut life, &mut gpu, 1500)
+    let after = life.census(&mut gpu)
+    assert(after.all_matter() == before.all_matter(), "{after.all_matter()} of {before.all_matter()}")
+    assert(after.highest < 100, "and none on to itself: {after.highest}")
+    assert(
+        after.highest >= 3
+        "one holds on to the next: {after.highest} high, {after.holding} of {after.alive} hold on"
+    )
+    // Each is where the one it holds on to has its grip.
+    let (creatures, traits) = (life.creatures, life.traits)
+    let mut far: gpu::Atomic<u32> = gpu.atomics(2)
+    gpu.clear(&mut far)
+    gpu.each(SLOTS, (i) => {
+        let c = creatures.clamped(i)
+        if c.matter > 0 && c.held != 0 && far.len > 1 {
+            let j = (c.held - 1) as usize
+            let (t, its, under) = (traits.clamped(i), traits.clamped(j), creatures.clamped(j))
+            if under.matter > 0 && under.born == c.held_born {
+                let foot = c.pos + turned(t.foot * scale_of(c, t), c.heading)
+                let hand = under.pos + turned(its.hand * scale_of(under, its), under.heading)
+                far.add(0, 1)
+                if way_to(foot, hand).length > 1.0 { far.add(1, 1) }
+            }
+        }
+    })
+    let mut n = [0 as u32; 2]
+    gpu.read(&far.plain(), &mut n)
+    assert(n[0] > 5 && n[1] * 5 < n[0], "{n[1]} of {n[0]} are off what they hold")
 }
 
 @test

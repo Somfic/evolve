@@ -19,7 +19,7 @@ use wgpu
     "brain"
     "spike"
     "float"
-    "holdfast"
+    "grip"
 ]
 /// What a brain hears, in the order of its wires: senses, before its cells.
 @const HEARD: [string; 15] = [
@@ -57,7 +57,7 @@ use wgpu
     "feels right"
     "sees spiky"
 ]
-@const DECIDED: [string; 3] = ["push right", "push left", "bite"]
+@const DECIDED: [string; 4] = ["push right", "push left", "bite", "let go"]
 
 pub fn kind_name(kind: u32) -> string = "{KIND_NAMES[kind as usize]}"
 pub fn heard(from: usize) -> string = if from < SENSES { "{HEARD[from]}" } else { "cell {from - SENSES + 1}" }
@@ -65,7 +65,7 @@ pub fn heard_short(from: usize) -> string = "{HEARD_SHORT[from]}"
 pub fn decided(to: usize) -> string = if to < DECISIONS { "{DECIDED[to]}" } else { "cell {to - DECISIONS + 1}" }
 
 /// The wire from what's `heard` to what's `decided`.
-pub fn wire_of(wires: &[f32; 405], from: usize, to: usize) -> f32 {
+pub fn wire_of(wires: &[f32; 432], from: usize, to: usize) -> f32 {
     wires[if to < DECISIONS { deciding(from, to) } else { remembering(from, to - DECISIONS) }]
 }
 
@@ -73,7 +73,7 @@ pub fn wire_of(wires: &[f32; 405], from: usize, to: usize) -> f32 {
 fn short(x: f32) -> f32 = (x * 100.0).round() / 100.0
 
 /// Everything about `p`, as JSON. No name has a quote in it.
-fn as_json(p: &Portrait, wires: &[f32; 405], species: u32, tree: &Taxonomy, tick: u32) -> string {
+fn as_json(p: &Portrait, wires: &[f32; 432], species: u32, tree: &Taxonomy, tick: u32) -> string {
     let mut family = ""
     for g, rank in tree.ranks_of(species) {
         family = "{family}{if rank == 0 { "" } else { ",\n" }}    \"{small("{RANK_NAMES[rank]}")}\": \"{tree.groups()[g as usize].name}\""
@@ -109,7 +109,7 @@ pub fn export(
     life: &Life
     tree: &Taxonomy
     p: &Portrait
-    wires: &[f32; 405]
+    wires: &[f32; 432]
     slot: u32
 ) -> string!{
     let species = tree.species_of(&p.creature, slot, life.tick)

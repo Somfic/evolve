@@ -31,6 +31,27 @@ pub fn grain(p: Vec2, salt: u32) -> f32 {
     at(0.0, 0.0).mix(at(1.0, 0.0), ease.x).mix(at(0.0, 1.0).mix(at(1.0, 1.0), ease.x), ease.y)
 }
 
+/// `ground` with the roots over it of a grip `size` wide that holds on to rock, at `way` from where it does; `into` is the way
+/// into the rock. They go their own ways, thinner further down, and get lost in it.
+fn with_roots(ground: Vec3, way: Vec2, into: Vec2, size: f32, salt: f32, pixel: f32) -> Vec3 {
+    let mut colour = ground
+    for k in 0..6 {
+        let spread = (k as f32 - 2.5) * 0.46 + 0.16 * (salt * 3.1 + k as f32 * 2.3).sin()
+        let ahead = turned(into, spread)
+        let along = way.dot(ahead)
+        let long = size * (4.2 + 1.6 * (salt * 1.7 + k as f32 * 4.1).sin())
+        continue if along < size * -0.5 || along > long
+        let part = (along / long).max(0.0)
+        let bend = size * 0.55 * part * (along / size * 2.1 + salt + k as f32 * 1.9).sin()
+        let off = (way.dot(vec2(-ahead.y, ahead.x)) - bend).abs()
+        let wide = size * 0.24 * (1.0 - 0.85 * part)
+        let on = 1.0 - (off - wide).smoothstep(pixel * -0.5, pixel * 0.7)
+        let bark = vec3(0.60, 0.44, 0.27).mix(vec3(0.30, 0.20, 0.12), (off / wide.max(0.001)).min(1.0))
+        colour = colour.mix(bark, on * (1.0 - part * part * 0.75))
+    }
+    colour
+}
+
 /// How far aside a tail is drawn, `far` along it from 0 to 1 and a bit, working `effort` hard.
 fn wave_of(kind: u32, far: f32, length: f32, effort: f32, time: f32) -> f32 = if kind == MUSCLE {
     (far * 4.0 - time * 0.45).sin() * far * length * (0.05 + 0.25 * effort)
@@ -64,6 +85,24 @@ fn profile(kind: u32, s: f32) -> f32 = match kind {
 pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2, pixel: f32, ground: Vec3) -> Vec3 {
     let scale = scale_of(c, body)
     let facing = c.heading - c.spun * seen.behind
+    let mut ground = ground
+    // What its grip holds: another, or the rock.
+    let holds = body.grips > 0.0 && c.held != 0
+    let foot = turned(body.foot * scale, facing)
+    if body.grips > 0.0 && !holds {
+        let at = wrapped(c.pos - c.moved * seen.behind + foot)
+        if way.length < body.reach * scale + 2.5 && place_at(&seen.places, at).rock < GRIP_ROOM {
+            let out = way_out(&seen.places, at)
+            ground = with_roots(
+                ground
+                way - foot
+                -out
+                (body.holdfast.sqrt() * 0.5 * scale).clamp(0.12, 0.5)
+                (i % 89) as f32
+                pixel
+            )
+        }
+    }
     let inside = turned(way, -facing)
     let act = seen.acts.clamped(i)
     let time = seen.tick as f32 - seen.behind + (i % 97) as f32
@@ -172,7 +211,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
             let web = vec3(0.20, 0.38, 0.80).mix(vec3(0.42, 0.72, 1.0), s).mix(ground, 0.35)
             skin = skin.mix(web.mix(vec3(0.80, 0.90, 1.0), ray * (0.85 - 0.45 * s)), clear)
         }
-        if part.kind == HOLDFAST {
+        if part.kind == GRIP {
             // Gnarled cords that spread where it grips.
             let cord = (y / wide.max(0.01) * 9.0 + (s * 7.0).sin()).cos() * 0.5 + 0.5
             skin = skin.mix(vec3(0.27, 0.17, 0.10).mix(vec3(0.66, 0.48, 0.30), cord), clear)
@@ -283,6 +322,26 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
                 }
                 covered = 1.0
             }
+        }
+    }
+
+    if holds {
+        // Its cords wrap round the end of the other's grip, one over the next.
+        let size = (body.holdfast.sqrt() * 0.62 * scale).clamp(0.14, 0.6)
+        let p = turned(way - foot, -facing)
+        let far = p.length / size
+        if far < 1.25 {
+            let round = p.y.atan2(p.x + 0.0001)
+            let edge = 1.0 + 0.10 * (round * 7.0 + 1.0).sin()
+            let wrap = (p.x / size * 5.0 + (p.y / size * 2.2).sin() * 1.6 + (i % 7) as f32).sin() * 0.5 + 0.5
+            let on = 1.0 - (far - edge).smoothstep(pixel / size * -0.7, pixel / size * 0.7)
+            if on > 0.5 {
+                over = vec3(0.30, 0.19, 0.11).mix(vec3(0.76, 0.57, 0.36), wrap) * (1.0 - 0.45 * far * far)
+                covered = 1.0
+            }
+            depth = depth.max((edge - far) * size)
+            thick = thick.max(size * 0.8)
+            weights = weights.max(0.001)
         }
     }
 

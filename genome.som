@@ -10,7 +10,8 @@ pub @const SEGMENTS: usize = 16
 /// beats, enough to move a small body, and a feeler a bristle that feels others swim. A gill takes
 /// oxygen from the water, and a fin holds a swimmer to its course.
 /// A spike hurts who bites it, and
-/// a float is a bladder of air. A holdfast grips rock.
+/// a float is a bladder of air. A grip holds on to
+/// rock, or to another's grip.
 /// A brain is what's between senses and muscles, but for reflexes: the bigger, the more cells.
 pub @const EMPTY: u32 = 0
 pub @const LEAF: u32 = 1
@@ -26,7 +27,7 @@ pub @const FIN: u32 = 10
 pub @const BRAIN: u32 = 11
 pub @const SPIKE: u32 = 12
 pub @const FLOAT: u32 = 13
-pub @const HOLDFAST: u32 = 14
+pub @const GRIP: u32 = 14
 /// How many kinds mutation picks from, `LEAF` the first.
 pub @const KINDS: u32 = 14
 
@@ -36,10 +37,10 @@ pub @const SENSES: usize = 15
 pub @const MEMORY: usize = 12
 /// Senses and cells together: all there is to hear.
 pub @const HEARS: usize = 27
-pub @const DECISIONS: usize = 3
+pub @const DECISIONS: usize = 4
 /// From each sense and cell to each cell, then from each to each decision. A sense wired to a decision is a reflex, which
 /// takes no brain.
-pub @const WIRES: usize = 405
+pub @const WIRES: usize = 432
 /// Where the wires to decisions start.
 pub @const DECIDING: usize = 324
 /// How much brain a cell takes up.
@@ -283,8 +284,9 @@ impl Genome {
     }
 }
 
-/// The first creature's nerves only say "go on": a muscle, once there's one, pushes, and a mouth bites.
-pub fn first_wire(k: usize) -> f32 = if k >= DECIDING && k < DECIDING + DECISIONS { 0.5 } else { 0.0 }
+/// The first creature's nerves only say "go on": a muscle, once there's one, pushes, a mouth bites, and a grip
+/// holds.
+pub fn first_wire(k: usize) -> f32 = if k >= DECIDING && k < DECIDING + 3 { 0.5 } else { 0.0 }
 
 /// Where nerve `k` comes from, a sense or after those a cell.
 fn heard_by(k: usize) -> usize = if k < DECIDING { k / MEMORY } else { (k - DECIDING) / DECISIONS }
