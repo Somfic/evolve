@@ -6,9 +6,9 @@ pub @const DENSITY: f32 = 8192.0
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
 /// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
-@const UPKEEP: [f32; 14] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0, 14.0, 3.0, 3.0]
+@const UPKEEP: [f32; 15] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0, 14.0, 3.0, 3.0, 2.0]
 /// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks.
-@const LIFT: [f32; 14] = [0.0, 0.10, -0.20, -0.03, -0.60, -0.04, 0.0, 0.0, 0.0, 0.0, 0.0, -0.02, -0.50, 1.50]
+@const LIFT: [f32; 15] = [0.0, 0.10, -0.20, -0.03, -0.60, -0.04, 0.0, 0.0, 0.0, 0.0, 0.0, -0.02, -0.50, 1.50, -0.15]
 /// And what any part costs, however small, so that one of no use doesn't come along for free.
 @const PART_UPKEEP: f32 = 0.4
 @const NERVE_UPKEEP: f32 = 0.05
@@ -54,6 +54,9 @@ pub struct Traits {
     pub brain: f32
     pub spike: f32
     pub float: f32
+    pub holdfast: f32
+    /// The end of its holdfast, by which it stands.
+    pub foot: Vec2
     /// How hard water lifts all of it, and that times how far each part is from its middle: what turns the light side up.
     pub lift: f32
     pub heave: Vec2
@@ -163,7 +166,7 @@ impl Shape {
     }
 
     pub fn traits(&self, nerves: f32) -> Traits {
-        let mut areas = [0.0; 14]
+        let mut areas = [0.0; 15]
         let mut t = Traits {
             leaf: 0.0
             absorber: 0.0
@@ -178,6 +181,8 @@ impl Shape {
             brain: 0.0
             spike: 0.0
             float: 0.0
+            holdfast: 0.0
+            foot: vec2(0.0, 0.0)
             lift: 0.0
             heave: vec2(0.0, 0.0)
             force: 0.0
@@ -195,7 +200,7 @@ impl Shape {
         for i in 0..SEGMENTS {
             let p = .parts[i]
             break if p.kind == EMPTY
-            let kind = (p.kind as usize).min(13)
+            let kind = (p.kind as usize).min(14)
             let along = p.to - p.from
             let length = along.length
             let width = p.radius * 2.0
@@ -204,6 +209,10 @@ impl Shape {
             let way = along / length.max(0.0001)
             areas[kind] = areas[kind] + area
             t.area += area
+            if p.kind == HOLDFAST && t.holdfast == 0.0 {
+                t.holdfast = area
+                t.foot = p.to
+            }
             t.lift += area * LIFT[kind]
             t.heave = t.heave + middle * (area * LIFT[kind])
             t.upkeep += area * UPKEEP[kind] + PART_UPKEEP

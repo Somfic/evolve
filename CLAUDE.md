@@ -11,12 +11,12 @@ CLI from `~/som` (`SOM_HOME`), built first if it changed.
 - `EVOLVE_SAVE=old.world` keeps the world it ends with, S in the window saves too, and `EVOLVE_LOAD=old.world just run` goes on
   from one: try a change of the rules on a grown world. A file from before `Creature`, `Genome` or `Act` changed is refused.
 - Export, under a followed creature's name, writes its picture and JSON to the folder the program runs in.
-- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing, with `EVOLVE_PLAIN=1` the sea has no regions or rocks: what a trait does without its use is the control
+- `EVOLVE_BLIND=1` makes a world where eyes cost as much but tell nothing, `EVOLVE_NUMB=1` the same for feelers, and in one with `EVOLVE_ALONE=1` nobody mixes genes, with `EVOLVE_AIRLESS=1` oxygen does nothing, with `EVOLVE_MINDLESS=1` brains do nothing, with `EVOLVE_PLAIN=1` the sea has no regions or rocks, with `EVOLVE_HEALTHY=1` nobody falls ill: what a trait does without its use is the control
   for whether it's selected.
 - `just test` runs the tests, those of the packages it uses too; `just test . --filter matter` only some.
 
 ## Rules that must hold
-- **Matter is never made or lost, and only light brings in energy.** Evolution finds any leak and lives off it.
+- **Matter is never made or lost, and only light and the hot vents bring in energy.** Evolution finds any leak and lives off it.
 - **The same seed gives the same world.** Move matter and energy in whole units, and never let a result depend on the
   order in which threads or linked lists are gone through.
 - **+y is a creature's right**, as y goes down the screen.

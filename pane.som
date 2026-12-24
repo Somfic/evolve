@@ -35,6 +35,8 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         float: 0.0
         lift: 0.0
         heave: vec2(0.0, 0.0)
+        holdfast: 0.0
+        foot: vec2(0.0, 0.0)
         force: 0.0
         area: 0.0
         weight: 0.0
@@ -132,6 +134,7 @@ impl Portrait {
             " Its brain has {cells} {if cells == 1 { "cell" } else { "cells" }}."
         }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
+        let guard = if .traits.holdfast > 0.0 { "{guard} It can grip rock." } else { guard }
         let guard = if .traits.spike > 0.0 { "{guard} Its spikes hurt whoever bites it." } else { guard }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
@@ -143,6 +146,7 @@ impl Portrait {
     /// What it's doing this moment.
     pub fn doing(&self) -> string {
         if .creature.hurt > 0.0 { return "Being bitten!" }
+        if .creature.ill > 0 { return "Ill, for {.creature.ill} more ticks" }
         if .act.target != 0 { return "Biting another creature" }
         let size = grown(.creature, .traits)
         if .swims && .act.left + .act.right > 0.1 {
@@ -169,7 +173,8 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     10 => ("Fin", "Steers, and makes a tail push harder")
     11 => ("Brain", "Thinks: more of it has more cells")
     12 => ("Spike", "Hurts whoever bites it")
-    _ => ("Float", "A bladder of air, that lifts it")
+    13 => ("Float", "A bladder of air, that lifts it")
+    _ => ("Holdfast", "Grips rock, so that it can stand")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -187,7 +192,7 @@ impl Specimens {
         let mut traits: List<Traits> = List::empty()
         let mut parts: List<Part> = List::empty()
         let mut acts: List<Act> = List::empty()
-        for kind in 1..14 {
+        for kind in 1..15 {
             let mut genome = Genome::luca()
             let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else if kind == 7 {
                 (2.4, 0.12)
@@ -195,7 +200,7 @@ impl Specimens {
                 (1.4, 1.3)
             } else if kind == 11 { (0.9, 1.4) } else if kind == 12 { (1.6, 0.5) } else if kind == 13 {
                 (1.2, 1.2)
-            } else { (1.3, 1.5) }
+            } else if kind == 14 { (1.4, 1.0) } else { (1.3, 1.5) }
             genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
             let shape = genome.grown()
             for part in shape.parts { parts.push(part) }
@@ -210,7 +215,7 @@ impl Specimens {
         seen.acts = gpu.upload(acts.as_slice())
         let mut pictures: List<gpu::Texture> = List::empty()
         let mut handles: List<usize> = List::empty()
-        for _ in 0..13 {
+        for _ in 0..14 {
             let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
             handles.push(ui.image_of(picture))
             pictures.push(picture)
@@ -484,6 +489,7 @@ fn world(ctx: Ctx, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, b
     )
     bar(ctx, "Oxygen", census.oxygen, colour_of(GILL))
     if census.iron > 0 { bar(ctx, "Iron left", census.iron as f32 / IRON as f32, vec3(0.75, 0.42, 0.25)) }
+    if census.ill > 0 { bar(ctx, "Ill", census.ill as f32 / all, vec3(0.62, 0.66, 0.44)) }
     cui_gap(ctx, 4.0)
     let (species, _) = tree.how_many(SPECIES)
     let (kingdoms, _) = tree.how_many(0)

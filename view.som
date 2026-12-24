@@ -151,6 +151,16 @@ fn gaze(seen: &Seen, pos: Vec2, pixel: f32, target: u32, by: u32) -> f32 {
 }
 
 /// The colour at `at` in the sea, a pixel being `pixel` wide there.
+/// Whether there's a flake at `p` in what falls, 0 to 1: some of its squares have one, round and of any size.
+fn flake_at(p: Vec2, pixel: f32) -> f32 {
+    let cell = vec2((p.x / 3.0).floor(), (p.y / 3.0).floor())
+    let mut random = Random::new((cell.x + 4096.0) as u32, (cell.y + 1048576.0) as u32, 59)
+    if !random.chance(0.45) { return 0.0 }
+    let wide = 0.10 + 0.22 * random.next()
+    let at = (cell + vec2(0.15) + vec2(random.next(), random.next()) * 0.7) * 3.0
+    1.0 - (p - at).length.smoothstep(wide * 0.5, wide + pixel)
+}
+
 /// Streaks in the water at `pos`, 0 to 1: specks smeared out along the way it flows there, by following it a little up and
 /// down. What counts most of that way runs along it, so that they're seen to move.
 fn streaks(seen: &Seen, pos: Vec2) -> f32 {
@@ -194,10 +204,18 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
     if place.depth > 0.0 && pixel < 1.4 {
         // What's dead comes down like snow, the thicker the more there is.
         let fall = vec2(pos.x + 2.0 * (pos.y * 0.05 + seen.time * 0.3).sin(), pos.y - seen.time * 3.0)
-        let flake = grain(fall * 0.9, 59).smoothstep(0.86, 0.97)
-            * amount(&seen.detritus, pos)
-            * place.rock.smoothstep(0.0, 7.0)
+        let flake = flake_at(fall, pixel) * amount(&seen.detritus, pos) * place.rock.smoothstep(0.0, 7.0)
         colour = colour + vec3(0.30, 0.25, 0.18) * (flake * (1.0 - pixel.smoothstep(0.3, 1.4)))
+    }
+    if place.vent > 0.02 {
+        // Dark smoke rolls up from a vent, glowing where it comes out.
+        let roll = vec2(pos.x + 1.5 * (pos.y * 0.12 + seen.time * 1.1).sin(), pos.y + seen.time * 9.0)
+        let smoke = grain(roll * 0.22, 73) * 0.6 + grain(roll * 0.6, 79) * 0.4
+        colour = colour.mix(
+            vec3(0.10, 0.09, 0.10).mix(vec3(0.34, 0.27, 0.22), smoke)
+            (place.vent * 1.6).min(0.85) * smoke.smoothstep(0.2, 0.6)
+        )
+        colour = colour + vec3(0.95, 0.38, 0.08) * place.vent.smoothstep(0.55, 1.0) * (0.6 + 0.4 * smoke)
     }
     // Streaks run along where it flows fast.
     let speed = if place.rush < 0.02 { 0.0 } else { flow_near(&seen.flows, pos).length }
