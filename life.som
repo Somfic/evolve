@@ -351,7 +351,8 @@ fn jostled(a: &Around, acts: &gpu::Buffer<Act>, i: usize, me: Creature, body: Tr
 /// from `starts[s]` up to `starts[s + 1]`. In what order within a square differs from run to run, so nothing may go by it.
 pub struct Whereabouts {
     tally: gpu::Atomic<u32>
-    rows: gpu::Buffer<u32>
+    placed: gpu::Atomic<u32>
+    rows: gpu::Atomic<u32>
     order: gpu::Atomic<u32>
     pub starts: gpu::Buffer<u32>
     pub near: gpu::Buffer<Near>
@@ -395,6 +396,16 @@ pub struct Life {
     claims: gpu::Atomic<u32>
     /// The slot of the other parent, and 1, of each child as it's born; 0 for none.
     others: gpu::Atomic<u32>
+    /// Lists of slots, side by side, and how many each has, so that no job has to go by the empty ones, which are most: those
+    /// where someone is born this tick, and those that died the last tick and this one.
+    born: gpu::Atomic<u32>
+    births: gpu::Atomic<u32>
+    gone: gpu::Atomic<u32>
+    going: gpu::Atomic<u32>
+    goners: gpu::Atomic<u32>
+    leavers: gpu::Atomic<u32>
+    /// How many were alive as the tick began.
+    lasting: gpu::Atomic<u32>
     /// How far each is pushed by those it's in the way of.
     pushes: gpu::Buffer<Vec3>
     /// What each falls ill with this tick.
@@ -710,7 +721,8 @@ impl Life {
             parts: gpu.buffer(SLOTS * SEGMENTS)
             where_: Whereabouts {
                 tally: gpu.atomics(SQUARES * SQUARES)
-                rows: gpu.buffer(SQUARES)
+                placed: gpu.atomics(SQUARES * SQUARES)
+                rows: gpu.atomics(SQUARES)
                 order: gpu.atomics(SLOTS)
                 starts: gpu.buffer(SQUARES * SQUARES + 1)
                 near: gpu.buffer(SLOTS)
@@ -720,6 +732,13 @@ impl Life {
             thinking: gpu.atomics(1)
             claims: gpu.atomics(SLOTS)
             others: gpu.atomics(SLOTS)
+            born: gpu.atomics(SLOTS)
+            births: gpu.atomics(1)
+            gone: gpu.atomics(SLOTS)
+            going: gpu.atomics(SLOTS)
+            goners: gpu.atomics(1)
+            leavers: gpu.atomics(1)
+            lasting: gpu.atomics(1)
             pushes: gpu.buffer(SLOTS)
             fallen: gpu.buffer(SLOTS)
             leaf_asked: gpu.atomics(CELLS)
@@ -773,47 +792,93 @@ impl Life {
 
     /// Puts everyone in the square they're in.
     mod fn find(&mut self, gpu: &mut wgpu::Gpu) {
-        let (creatures, traits, acts) = (.creatures, .traits, .acts)
-        let (tally, order) = (.where_.tally, .where_.order)
         gpu.clear(&mut .where_.tally)
+        gpu.clear(&mut .where_.rows)
+        gpu.clear(&mut .where_.placed)
+        let (tally, rows, creatures) = (.where_.tally, .where_.rows, .creatures)
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
             let at = square(c.pos, 0, 0)
-            if c.matter > 0 && at < tally.len { tally.add(at, 1) }
+            if c.matter > 0 && at < tally.len && at / SQUARES < rows.len {
+                tally.add(at, 1)
+                rows.add(at / SQUARES, 1)
+            }
         })
+        // Nobody died of late, and the slots with nobody are so in both of what each tick is made from and into.
+        gpu.clear(&mut .goners)
+        gpu.clear(&mut .leavers)
+        gpu.fill(&mut .next, (_i) => NOBODY)
+        .place(gpu, true)
+    }
+
+    /// The same, where it's been counted how many are in each square. All that's counted anew each tick is 0 after it.
+    /// Those alive are looked for in `all` slots, or else only where they were or were born.
+    fn place(&mut self, gpu: &mut wgpu::Gpu, all: bool) {
+        let (creatures, traits, acts) = (.creatures, .traits, .acts)
+        let (tally, placed, order) = (.where_.tally, .where_.placed, .where_.order)
+        let (thinkers, thinking) = (.thinkers, .thinking)
         // How many are in the squares before each: those in the rows above it, and those before it in its own.
         let many = .where_.tally.plain()
-        gpu.fill(&mut .where_.rows, (y) => {
-            let mut sum: u32 = 0
-            for x in 0..SQUARES { sum += many.clamped(y * SQUARES + x) }
-            sum
-        })
-        let rows = .where_.rows
+        let rows = .where_.rows.plain()
         gpu.fill(&mut .where_.starts, (s) => {
+            if s == 0 && thinking.len > 0 { thinking.set(0, 0) }
             let mut sum: u32 = 0
             for y in 0..(s / SQUARES) { sum += rows.clamped(y) }
             for x in 0..(s % SQUARES) { sum += many.clamped(s / SQUARES * SQUARES + x) }
             sum
         })
         let starts = .where_.starts
-        gpu.clear(&mut .where_.tally)
-        gpu.each(SLOTS, (i) => {
+        let (born, births, lasting, before) = (.born.plain(), .births, .lasting, .where_.near)
+        gpu.each(SLOTS, (n) => {
+            let mut i = n
+            if !all {
+                if births.len == 0 || lasting.len == 0 { return }
+                let (stay, new) = (lasting.get(0) as usize, births.get(0) as usize)
+                if n >= stay + new { return }
+                i = if n < stay { before.clamped(n).slot as usize } else { born.clamped(n - stay) as usize }
+            }
             let c = creatures.clamped(i)
             let at = square(c.pos, 0, 0)
-            if c.matter > 0 && at < tally.len {
-                let to = (starts.clamped(at) + tally.add(at, 1)) as usize
+            if c.matter > 0 && at < placed.len {
+                let to = (starts.clamped(at) + placed.add(at, 1)) as usize
                 if to < order.len { order.set(to, i as u32) }
             }
         })
         let order = .where_.order.plain()
-        gpu.fill(&mut .where_.near, (n) => {
-            if n as u32 >= starts.clamped(SQUARES * SQUARES) {
-                return Near { pos: vec2(0.0), slot: 0, wake: 0.0, wide: 0.0, matter: 0.0, strain: HEALTHY }
+        let rows = .where_.rows
+        let (claims, leaf_asked, bite_asked, bitten) = (.claims, .leaf_asked, .bite_asked, .bitten)
+        let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
+        let leavers = .leavers
+        let near = .where_.near.scattered()
+        gpu.each(SLOTS, (n) => {
+            if n == 0 && births.len > 0 && lasting.len > 0 && leavers.len > 0 {
+                births.set(0, 0)
+                leavers.set(0, 0)
+                lasting.set(0, starts.clamped(SQUARES * SQUARES))
             }
+            // All that's counted anew each tick is wiped along the way: a job of its own, or a clear of each, would have the
+            // GPU wait for all it was doing.
+            if n < claims.len { claims.set(n, 0) }
+            if n < leaf_asked.len { leaf_asked.set(n, 0) }
+            if n < nutrient_asked.len { nutrient_asked.set(n, 0) }
+            if n < detritus_asked.len { detritus_asked.set(n, 0) }
+            if n < bite_asked.len { bite_asked.set(n, 0) }
+            if n < bitten.len { bitten.set(n, 0) }
+            if n < tally.len { tally.set(n, 0) }
+            if n < placed.len { placed.set(n, 0) }
+            if n < rows.len { rows.set(n, 0) }
+            if n as u32 >= starts.clamped(SQUARES * SQUARES) { return }
             let slot = order.clamped(n)
             let c = creatures.clamped(slot as usize)
             let body = traits.clamped(slot as usize)
-            Near {
+            // Nothing with no muscle or mouth has anything to decide. The rest go in a list, so that the GPU, which works on
+            // many at once, isn't held up by a few among many with nothing to do; about in the order of their squares, as
+            // those near each other look at the same others.
+            if (body.swims() || body.mouth > 0.0) && thinking.len > 0 {
+                let to = thinking.add(0, 1) as usize
+                if to < thinkers.len { thinkers.set(to, slot) }
+            }
+            let it = Near {
                 pos: c.pos
                 slot
                 wake: wake_of(c, body, acts.clamped(slot as usize))
@@ -821,6 +886,7 @@ impl Life {
                 matter: c.matter as f32
                 strain: if c.ill > 0 { c.strain } else { HEALTHY }
             }
+            if n < near.len { near.set(n, it) }
         })
     }
 
@@ -865,17 +931,13 @@ impl Life {
         let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
         let (bite_asked, bitten) = (.bite_asked, .bitten)
         let (nutrient_change, detritus_change) = (.water.nutrient_change, .water.detritus_change)
-        gpu.clear(&mut .claims)
-        gpu.clear(&mut .leaf_asked)
-        gpu.clear(&mut .nutrient_asked)
-        gpu.clear(&mut .detritus_asked)
-        gpu.clear(&mut .bite_asked)
-        gpu.clear(&mut .bitten)
 
         // Everyone asks: for light, for food, and, if they're ready, for a place for a child.
-        gpu.each(SLOTS, (i) => {
-            let c = now.clamped(i)
-            if c.matter > 0 {
+        let (starts, near) = (.where_.starts, .where_.near)
+        gpu.each(SLOTS, (n) => {
+            if n as u32 < starts.clamped(SQUARES * SQUARES) {
+                let i = near.clamped(n).slot as usize
+                let c = now.clamped(i)
                 let body = traits.clamped(i)
                 let want = wants(c, body)
                 let cell = cell_of(c.pos)
@@ -891,23 +953,8 @@ impl Life {
             }
         })
 
-        // Nothing with no muscle or mouth has anything to decide. The rest go in a list, so that the GPU, which works on many
-        // at once, isn't held up by a few among many with nothing to do; about in the order of their squares, as those near
-        // each other look at the same others.
+        // Those with something to decide look round, think, and bite what their mouths touch.
         let around = .around()
-        let (thinkers, thinking) = (.thinkers, .thinking)
-        gpu.clear(&mut .thinking)
-        gpu.each(SLOTS, (n) => {
-            if n as u32 < around.starts.clamped(SQUARES * SQUARES) && thinking.len > 0 {
-                let slot = around.near.clamped(n).slot
-                let body = around.traits.clamped(slot as usize)
-                if body.swims() || body.mouth > 0.0 {
-                    let to = thinking.add(0, 1) as usize
-                    if to < thinkers.len { thinkers.set(to, slot) }
-                }
-            }
-        })
-        // They look round, think, and bite what their mouths touch.
         let wires = .wires
         let (thinkers, thinking) = (.thinkers.plain(), .thinking.plain())
         // Who has nothing to decide keeps still from when it's born: what was in its slot is wiped as it dies.
@@ -952,7 +999,15 @@ impl Life {
         // What each biter gets, added up for the bitten.
         let acts = .acts
         let asked_of = .bite_asked.plain()
-        gpu.each(SLOTS, (i) => {
+        let (born, births) = (.born, .births)
+        gpu.each(SLOTS, (n) => {
+            if n as u32 >= around.starts.clamped(SQUARES * SQUARES) { return }
+            let i = around.near.clamped(n).slot as usize
+            // The slots of children, too: a parent whose claim held has one.
+            if splits(i, now.clamped(i), around.traits.clamped(i), &around.claimed, tick, seed) && births.len > 0 {
+                let to = births.add(0, 1) as usize
+                if to < born.len { born.set(to, cradle(i, tick, seed) as u32) }
+            }
             let act = acts.clamped(i)
             if act.target != 0 {
                 let j = (act.target - 1) as usize
@@ -962,18 +1017,24 @@ impl Life {
         })
 
         // Nobody can be where another is.
-        gpu.fill(&mut .pushes, (i) => {
-            let c = around.creatures.clamped(i)
-            if c.matter == 0 { return vec3(0.0) }
-            jostled(&around, &acts, i, c, around.traits.clamped(i))
+        let pushes = .pushes.scattered()
+        gpu.each(SLOTS, (n) => {
+            if n as u32 >= around.starts.clamped(SQUARES * SQUARES) { return }
+            let i = around.near.clamped(n).slot as usize
+            let push = jostled(&around, &acts, i, around.creatures.clamped(i), around.traits.clamped(i))
+            if i < pushes.len { pushes.set(i, push) }
         })
         let pushes = .pushes
         let (bodies, disease) = (.genomes, .rules.disease && tick % ROUNDS == 0)
         if disease {
-            gpu.fill(&mut .fallen, (i) => {
+            let fallen = .fallen.scattered()
+            gpu.each(SLOTS, (n) => {
+                if n as u32 >= around.starts.clamped(SQUARES * SQUARES) { return }
+                let i = around.near.clamped(n).slot as usize
                 let c = around.creatures.clamped(i)
-                if c.matter == 0 || c.ill > 0 { return HEALTHY }
-                caught(&around, i, c, around.traits.clamped(i), bodies.clamped(i).guard, tick, seed)
+                if c.ill > 0 { return }
+                let new = caught(&around, i, c, around.traits.clamped(i), bodies.clamped(i).guard, tick, seed)
+                if i < fallen.len { fallen.set(i, new) }
             })
         }
         let fallen = .fallen
@@ -985,9 +1046,11 @@ impl Life {
         let wires = .wires.scattered()
         let others = .others
         let nearby = Nearby { creatures: now, starts: .where_.starts, near: .where_.near }
-        gpu.each(SLOTS, (i) => {
+        let (born, births) = (.born.plain(), .births.plain())
+        gpu.each(SLOTS, (n) => {
+            if n as u32 >= births.clamped(0) { return }
+            let i = born.clamped(n) as usize
             let by = claimed.clamped(i)
-            if by == 0 || now.clamped(i).matter > 0 { return }
             let parent_slot = (by - 1) as usize
             let mut random = Random::new(i as u32, tick, seed ^ 7919)
             let mut genome = genomes.clamped(parent_slot)
@@ -1034,11 +1097,29 @@ impl Life {
         let places = .water.places
         let era = tick % ERA == 0
         let deaths = .deaths
-        gpu.fill(&mut .next, (i) => {
+        // How many are in each square, and row of them, is counted as they get there.
+        let (tally, rows) = (.where_.tally, .where_.rows)
+        let count = (pos: Vec2) => {
+            let at = square(pos, 0, 0)
+            if at < tally.len { tally.add(at, 1) }
+            if at / SQUARES < rows.len { rows.add(at / SQUARES, 1) }
+        }
+        // Those alive, then those born, then those who died the last tick, whose slots are to be empty in this one too.
+        let next = .next.scattered()
+        let (gone, goners, going, leavers) = (.gone.plain(), .goners.plain(), .going, .leavers)
+        gpu.each(SLOTS + SLOTS / 4, (n) => {
+            let alive = starts.clamped(SQUARES * SQUARES) as usize
+            let new = births.clamped(0) as usize
+            if n >= alive + new + goners.clamped(0) as usize { return }
+            if n >= alive + new {
+                let i = gone.clamped(n - alive - new) as usize
+                if claimed.clamped(i) == 0 && i < next.len { next.set(i, NOBODY) }
+                return
+            }
+            let i = if n < alive { near.clamped(n).slot as usize } else { born.clamped(n - alive) as usize }
             let c = now.clamped(i)
-            if c.matter == 0 {
+            if n >= alive {
                 let by = claimed.clamped(i)
-                if by == 0 { return NOBODY }
                 let parent_slot = (by - 1) as usize
                 let parent = now.clamped(parent_slot)
                 let mut random = Random::new(i as u32, tick, seed ^ 4177)
@@ -1064,7 +1145,9 @@ impl Life {
                 child.generation = parent.generation + 1
                 child.other = others.clamped(i)
                 child.diet = parent.diet
-                return child
+                count(child.pos)
+                if i < next.len { next.set(i, child) }
+                return
             }
 
             let body = traits.clamped(i)
@@ -1078,7 +1161,9 @@ impl Life {
                 parent.hurt = 0.0
                 parent.squeezed = 0.0
                 if era { parent.ancestor = i as u32 }
-                return parent
+                count(parent.pos)
+                if i < next.len { next.set(i, parent) }
+                return
             }
 
             // What was bitten off is gone first, with the energy stored in it.
@@ -1154,7 +1239,12 @@ impl Life {
             }
             if dies {
                 if i < acts.len { acts.set(i, STILL) }
-                return NOBODY
+                if i < next.len { next.set(i, NOBODY) }
+                if leavers.len > 0 {
+                    let to = leavers.add(0, 1) as usize
+                    if to < going.len { going.set(to, i as u32) }
+                }
+                return
             }
             let mut after = left
             after.matter = day.matter
@@ -1215,12 +1305,15 @@ impl Life {
                 after.moved = after.moved + push
                 after.pos = wrapped(after.pos + push)
             }
-            after
+            count(after.pos)
+            if i < next.len { next.set(i, after) }
         })
         mem::swap(&mut .creatures, &mut .next)
+        mem::swap(&mut .gone, &mut .going)
+        mem::swap(&mut .goners, &mut .leavers)
         .water.step(gpu, tick, sun, rules.vents)
         .tick += 1
-        .find(gpu)
+        .place(gpu, false)
     }
 
     /// Counts everything, waiting for the GPU.

@@ -436,8 +436,20 @@ impl Water {
         // The changes first, and decay, so that spreading reads finished cells.
         let (nutrient, detritus) = (.nutrient, .detritus)
         let (nutrient_change, detritus_change) = (.nutrient_change, .detritus_change)
-        let (places, air) = (.places, .oxygen.plain())
+        let (oxygen, iron, oxygen_change) = (.oxygen, .iron, .oxygen_change)
+        let places = .places
         gpu.each(CELLS, (i) => {
+            let mut air: u32 = 0
+            if i < oxygen.len && i < iron.len && i < oxygen_change.len {
+                air = oxygen.get(i)
+                // Those who breathe in one cell may together ask for more than there is.
+                let there = (air as i32 + oxygen_change.get(i)).max(0) as u32
+                let rusts = ((there + RUSTING - 1) / RUSTING).min(iron.get(i))
+                iron.set(i, iron.get(i) - rusts)
+                let left = there - rusts
+                oxygen.set(i, left - (left + ESCAPE - 1) / ESCAPE)
+                oxygen_change.set(i, 0)
+            }
             if i < nutrient.len && i < detritus.len && i < nutrient_change.len && i < detritus_change.len {
                 let dead = (detritus.get(i) as i32 + detritus_change.get(i)) as u32
                 let rotted = dead / DECAY
@@ -445,7 +457,7 @@ impl Water {
                 let mut brewed: u32 = 0
                 if sun {
                     let pos = vec2((i % FIELD) as f32 + 0.5, (i / FIELD) as f32 + 0.5) * CELL
-                    let bare = (1.0 - air.clamped(i) as f32 / AIRY as f32 * 4.0).max(0.0)
+                    let bare = (1.0 - air as f32 / AIRY as f32 * 4.0).max(0.0)
                     brewed = ((fresh as f32 * light_there(&places, pos, tick) * bare / BREW) as u32).min(fresh)
                 }
                 if vents {
@@ -454,20 +466,10 @@ impl Water {
                 }
                 detritus.set(i, dead - rotted + brewed)
                 nutrient.set(i, fresh - brewed + rotted)
+                nutrient_change.set(i, 0)
+                detritus_change.set(i, 0)
             }
         })
-        let (oxygen, iron, oxygen_change) = (.oxygen, .iron, .oxygen_change)
-        gpu.each(CELLS, (i) => {
-            if i < oxygen.len && i < iron.len && i < oxygen_change.len {
-                // Those who breathe in one cell may together ask for more than there is.
-                let there = (oxygen.get(i) as i32 + oxygen_change.get(i)).max(0) as u32
-                let rusts = ((there + RUSTING - 1) / RUSTING).min(iron.get(i))
-                iron.set(i, iron.get(i) - rusts)
-                let left = there - rusts
-                oxygen.set(i, left - (left + ESCAPE - 1) / ESCAPE)
-            }
-        })
-        let places = .places
         if tick % 2 == 0 {
             spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
             spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
@@ -485,9 +487,6 @@ impl Water {
             })
             mem::swap(&mut .detritus, &mut .spare)
         }
-        gpu.clear(&mut .oxygen_change)
-        gpu.clear(&mut .nutrient_change)
-        gpu.clear(&mut .detritus_change)
     }
 }
 
