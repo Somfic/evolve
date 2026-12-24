@@ -8,7 +8,7 @@ pub @const SEGMENTS: usize = 16
 /// The kinds of segment: a leaf takes light and dissolved nutrients, an absorber soup, a mouth what it touches of other
 /// creatures; armour makes biting harder, a muscle pushes, an eye sees. A whip is a thread that
 /// beats, enough to move a small body, and a feeler a bristle that feels others swim. A gill takes
-/// oxygen from the water.
+/// oxygen from the water, and a fin holds a swimmer to its course.
 pub @const EMPTY: u32 = 0
 pub @const LEAF: u32 = 1
 pub @const ABSORBER: u32 = 2
@@ -19,8 +19,9 @@ pub @const EYE: u32 = 6
 pub @const WHIP: u32 = 7
 pub @const FEELER: u32 = 8
 pub @const GILL: u32 = 9
+pub @const FIN: u32 = 10
 /// How many kinds mutation picks from, `LEAF` the first.
-pub @const KINDS: u32 = 9
+pub @const KINDS: u32 = 10
 
 /// What a brain is told (`Senses`), what it remembers from tick to tick, and what it decides (`Act`).
 pub @const SENSES: usize = 14
@@ -41,7 +42,7 @@ pub @const DECIDING: usize = 72
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
 /// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
-@const BUDS: u32 = 24
+@const BUDS: u32 = 27
 @const REWIRE_CHANCE: f32 = 0.35
 @const SMALLEST: f32 = 0.4
 @const LARGEST: f32 = 4.0
@@ -97,7 +98,7 @@ fn fitted(part: Segment) -> Segment {
     fit.length = part.length.clamp(SMALLEST, LARGEST)
     fit.width = if part.kind == WHIP || part.kind == FEELER {
         part.width.clamp(THINNEST, THICKEST)
-    } else if part.kind == GILL {
+    } else if part.kind == GILL || part.kind == FIN {
         part.width.clamp(THINNEST, LARGEST)
     } else { part.width.clamp(SMALLEST, LARGEST) }
     fit

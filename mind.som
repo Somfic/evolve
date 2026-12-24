@@ -16,9 +16,11 @@ pub struct Act {
     pub right: f32
     pub left: f32
     pub memory: [f32; 4]
+    /// The creature it looks at, and 1; 0 for none.
+    pub watched: u32
 }
 
-pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 4] }
+pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 4], watched: 0 }
 
 /// A brain's decisions: how hard to push right and left, and whether to bite, and its new memory.
 @Copy

@@ -4,7 +4,7 @@ use som::gpu
 use som::io
 use wgpu
 
-@const KIND_NAMES: [string; 10] = [
+@const KIND_NAMES: [string; 11] = [
     "none"
     "leaf"
     "absorber"
@@ -15,6 +15,7 @@ use wgpu
     "whip"
     "feeler"
     "gill"
+    "fin"
 ]
 /// What a brain hears, in the order of its wires: senses, then memories.
 @const HEARD: [string; 18] = [

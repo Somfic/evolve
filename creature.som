@@ -11,7 +11,8 @@ pub fn colour_of(kind: u32) -> Vec3 = match kind {
     6 => vec3(0.90, 0.92, 0.98)
     7 => vec3(0.96, 0.80, 0.48)
     8 => vec3(0.68, 0.52, 0.96)
-    _ => vec3(0.16, 0.74, 0.74)
+    9 => vec3(0.16, 0.74, 0.74)
+    _ => vec3(0.36, 0.56, 0.95)
 }
 
 /// A number from 0 to 1 for each whole place, and blended between them.
@@ -26,6 +27,13 @@ fn grain(p: Vec2, salt: u32) -> f32 {
     at(0.0, 0.0).mix(at(1.0, 0.0), ease.x).mix(at(0.0, 1.0).mix(at(1.0, 1.0), ease.x), ease.y)
 }
 
+/// Whether a place on a gill is on one of its threads, 0 to 1: they lie side by side, slant outward, and sway.
+fn thread_of(x: f32, y: f32, radius: f32, time: f32) -> f32 {
+    let r = radius.max(0.05)
+    let sway = (time * 0.06 + x / r).sin() * 0.25 * (y.abs() / r)
+    ((x - y.abs() * 0.8) / r * 13.0 + sway).sin() * 0.5 + 0.5
+}
+
 /// How wide a part is at `s` along it, 0 to 1, for its full width.
 fn profile(kind: u32, s: f32) -> f32 = match kind {
     1 => 0.30 + 0.85 * ((0.10 + 0.84 * s) * f32::PI).sin()
@@ -34,6 +42,8 @@ fn profile(kind: u32, s: f32) -> f32 = match kind {
     6 => 0.42
     7 => 1.0 - 0.5 * s
     8 => 1.0 - 0.7 * s
+    9 => 0.45 + 0.75 * ((0.08 + 0.84 * s) * f32::PI).sin()
+    10 => 0.30 + 0.95 * s.sqrt()
     _ => 1.0
 }
 
@@ -61,7 +71,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         let length = along.length.max(0.001)
         // Threads are drawn a little thicker than they are, to be seen.
         let radius = if part.kind == WHIP || part.kind == FEELER || part.kind == GILL {
-            (part.radius * scale).max(pixel * 0.8).max(0.05)
+            (part.radius * scale).max(pixel * 0.8).max(if part.kind == GILL { 0.12 } else { 0.05 })
         } else {
             part.radius * scale
         }
@@ -91,9 +101,13 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
             wide = wide * (1.0 + 0.07 * clear * (round * 14.0 + time * 0.2).sin())
         }
         if part.kind == GILL {
-            // Fine threads side by side, that wave a little.
-            let thread = (x / radius.max(0.08) * 7.0 + y.abs() / radius.max(0.08) * 1.5 - time * 0.12).sin() * 0.5 + 0.5
-            wide = wide * (1.25 - 0.55 * thread * clear)
+            // A plume, whose edge is the ends of its threads.
+            wide = wide * (1.0 - 0.22 * clear * (1.0 - thread_of(x, y, radius, time)))
+        }
+        if part.kind == FIN {
+            // Its edge is drawn in between its rays.
+            let ray = (y / wide.max(0.01) * 15.7).cos() * 0.5 + 0.5
+            wide = wide * (1.0 - 0.10 * clear * (1.0 - ray) * s)
         }
         let apart = off.length
         let mut inner = wide - apart
@@ -120,6 +134,23 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
             skin = skin.mix(vec3(0.36, 0.40, 0.50), lap.smoothstep(-0.4, 0.5) * 0.8 * clear)
             skin = skin.mix(vec3(0.84, 0.88, 0.95), ridge * 0.55 * clear)
             skin = skin * (1.0 - 0.3 * clear * (speck - 0.5).abs())
+        }
+        if part.kind == GILL {
+            // Threads slanting off a stalk, dark water between them; blood shows red in the stalk and pale at their tips.
+            let thread = thread_of(x, y, radius, time).smoothstep(0.15, 0.75)
+            let out = (y.abs() / wide.max(0.01)).min(1.0)
+            let lit = vec3(0.12, 0.66, 0.68).mix(vec3(0.72, 0.98, 0.94), out.smoothstep(0.35, 1.0))
+            let frond = vec3(0.01, 0.13, 0.18).mix(lit, thread)
+            let blood = 1.0 - (y.abs() / radius).smoothstep(0.07, 0.17)
+            let vessel = thread * (1.0 - out.smoothstep(0.0, 0.6)) * 0.35
+            skin = skin.mix(frond.mix(vec3(0.88, 0.22, 0.30), blood.max(vessel)), clear)
+        }
+        if part.kind == FIN {
+            // Thin skin the water shows through, held out by pale rays that fan from its root.
+            let across = y / wide.max(0.01)
+            let ray = ((across * 15.7).cos() * 0.5 + 0.5).smoothstep(0.80, 0.99)
+            let web = vec3(0.20, 0.38, 0.80).mix(vec3(0.42, 0.72, 1.0), s).mix(ground, 0.35)
+            skin = skin.mix(web.mix(vec3(0.80, 0.90, 1.0), ray * (0.85 - 0.45 * s)), clear)
         }
         if part.kind == MUSCLE {
             // Red fibres running its length, a pale tendon where it joins, and a thin fin where it ends.

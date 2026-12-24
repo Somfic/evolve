@@ -345,6 +345,34 @@ fn leaves_fill_the_sea_with_oxygen() {
 }
 
 @test
+fn eyes_stay_on_one_of_two() {
+    let mut gpu = wgpu::Gpu::headless()
+    let eye = Segment { kind: EYE, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
+    let mut life = Life::new(&mut gpu, 3)
+    let body = gpu.upload(&[cell_with(&[eye])])
+    gpu.fill(&mut life.genomes, (_i) => body.clamped(0))
+    gpu.fill(&mut life.traits, (_i) => body.clamped(0).grown().traits(0.0))
+    gpu.fill(&mut life.parts, (i) => {
+        let shape = body.clamped(0).grown()
+        shape.parts[i % SEGMENTS]
+    })
+    // The one that looks, and two ahead of it: the second a little nearer.
+    gpu.fill(&mut life.creatures, (i) => {
+        let mut c = Creature { matter: 40000, energy: 1000, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
+        c.pos = if i == 0 { vec2(500.0, 500.0) } else if i == 1 { vec2(508.0, 502.0) } else { vec2(507.0, 498.0) }
+        if i > 2 { NOBODY } else { c }
+    })
+    life.find(&mut gpu)
+    let mut room: gpu::Buffer<Perceived> = gpu.buffer(1)
+    for watched in [0 as u32, 2, 3] {
+        gpu.fill(&mut life.acts, (_i) => Act { watched, ..STILL })
+        let seen = life.perceived(&mut gpu, &mut room, 0).seen
+        let right: u32 = if watched == 2 { 2 } else { 3 }
+        assert(seen == right, "looking at {watched} it sees {seen}")
+    }
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()

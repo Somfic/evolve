@@ -1,13 +1,24 @@
 //! Names for species and the groups they're in, that say what a body is like: a small one of three leaves is a `Microtrifrond`.
 //! Only words: nothing in the world goes by them.
 
-@const KIND_WORDS: [string; 9] = ["leaf", "absorber", "mouth", "armour", "muscle", "eye", "whip", "feeler", "gill"]
+@const KIND_WORDS: [string; 10] = [
+    "leaf"
+    "absorber"
+    "mouth"
+    "armour"
+    "muscle"
+    "eye"
+    "whip"
+    "feeler"
+    "gill"
+    "fin"
+]
 
 /// How a body is built, as far as names and kinship go by it: what part of its area is each kind, and so on.
 @Copy
 pub struct Form {
     /// From `LEAF` on, together 1.
-    pub shares: [f32; 9]
+    pub shares: [f32; 10]
     /// Its area, as a power of 2.
     pub size: f32
     pub parts: f32
@@ -49,7 +60,7 @@ impl Form {
     pub fn words(&self) -> string {
         let mut left = .shares
         let mut text = ""
-        for _ in 0..9 {
+        for _ in 0..10 {
             let mut most = 0.0
             let mut at: usize = 0
             for share, i in left {
@@ -59,7 +70,7 @@ impl Form {
                 }
             }
             break if most <= 0.0
-            if at < 9 { left[at] = 0.0 }
+            if at < 10 { left[at] = 0.0 }
             let word = KIND_WORDS.get_ref(at) else break
             text = if text.len == 0 { "{*word}" } else { "{text}, {*word}" }
         }
@@ -116,11 +127,12 @@ fn nouns(kind: usize) -> string = match kind {
     2 => "sponge soaker sipper drinker mop"
     3 => "jaw mouth biter maw fang snapper"
     4 => "shell plate shield crust helmet"
-    5 => "tail fin paddle swimmer flipper"
+    5 => "tail paddle swimmer oar"
     6 => "eye gazer watcher lookout"
     7 => "whip lash thread streamer tendril"
     8 => "feeler bristle whisker antenna"
-    _ => "gill plume comb fringe"
+    9 => "gill plume comb fringe"
+    _ => "fin flipper sail wing"
 }
 
 /// What there's second most of, before a noun.
@@ -133,7 +145,8 @@ fn also(kind: usize) -> string = match kind {
     6 => "eye"
     7 => "whip"
     8 => "feeler"
-    _ => "gill"
+    9 => "gill"
+    _ => "fin"
 }
 
 fn count_word(form: &Form) -> string {
@@ -199,7 +212,7 @@ pub fn round_genus(rank: usize, genus: string) -> string = if rank == 4 { "{genu
 /// What tells a species from the one it came from, as an adjective.
 pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut Random, taken: F) -> string {
     let mut words = ""
-    for kind in 1..10 {
+    for kind in 1..11 {
         let now = form.shares.get(kind - 1) else 0.0
         let then = before.shares.get(kind - 1) else 0.0
         if now > then + 0.12 || now > 0.0 && then == 0.0 {
@@ -212,7 +225,8 @@ pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut 
                 6 => "Watchful Keen Wide-eyed"
                 7 => "Darting Flitting Whirling"
                 8 => "Wary Whiskered Nervous"
-                _ => "Airy Breezy Puffing"
+                9 => "Airy Breezy Puffing"
+                _ => "Gliding Steady Sleek"
             }
             words = "{words} {gained}"
         }
@@ -240,7 +254,7 @@ pub fn epithet<F: fn(&string) -> bool>(form: &Form, before: &Form, random: &mut 
 @test
 fn names_say_what_a_body_is_like() {
     let mut random = Random::new(1)
-    let form = Form { shares: [0.6, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0], size: 0.0, parts: 3.0, paired: 0.0 }
+    let form = Form { shares: [0.6, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], size: 0.0, parts: 3.0, paired: 0.0 }
     let first = genus_name(&form, &mut random, (_name) => false)
     assert(first == "Microtrishell-leaf", "{first}")
     assert(group_name(0, &form, &mut random, (_name) => false) == "Leafkind", "a kingdom")
