@@ -72,6 +72,16 @@ pub @const FOUNDERS: usize = 1024
 /// a foot has to be to stand on it.
 @const STRIDE: f32 = 5.0
 @const FOOTING: f32 = 0.9
+/// What part of the energy of swimming walking costs: a foot on rock doesn't slip.
+@const STEP: f32 = 0.2
+/// The same as `STRIDE` for a muscle without a foot that touches rock, and how near that is: more than nothing, so that there's
+/// something to gain on the way to legs.
+@const CREEP: f32 = 1.0
+@const TOUCHING: f32 = 0.4
+/// Who's still, and has less than this part of the energy it can keep, rests: at most this much of its upkeep is spared, the more
+/// the hungrier it is.
+@const HUNGRY: f32 = 0.2
+@const RESTED: f32 = 0.6
 /// How near rock the end of a holdfast has to be to grip it.
 pub @const GRIP_ROOM: f32 = 0.7
 /// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
@@ -262,6 +272,8 @@ pub struct Got {
     pub effort: f32
     /// How full of oxygen its water is, 0 to 1.
     pub air: f32 = 0.0
+    /// How still it is, 0 to 1: neither pushing nor biting.
+    pub still: f32 = 0.0
     pub ill: bool = false
 }
 
@@ -290,6 +302,8 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     let effort = got.effort * EFFORT
     let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
     let upkeep = traits.upkeep * size * (if got.ill { 1.0 + FEVER } else { 1.0 })
+    let hunger = 1.0 - (c.energy as f32 / (traits.area * size * STORE * HUNGRY).max(1.0)).min(1.0)
+    let upkeep = upkeep * (1.0 - RESTED * got.still * hunger)
     let spent = (upkeep + effort - spared).ceil() as u32 + grown_by
     let held = c.energy + gained
     let most = (traits.area * size * STORE) as u32
@@ -405,7 +419,11 @@ fn caught(a: &Around, i: usize, me: Creature, body: Traits, guard: u32, tick: u3
 struct Footing {
     feet: f32
     push: f32
+    /// How hard its other muscles push that touch rock: it creeps.
+    creep: f32
 }
+
+@const ADRIFT: Footing = Footing { feet: 0.0, push: 0.0, creep: 0.0 }
 
 fn footing(
     parts: &gpu::Scattered<Part>
@@ -415,28 +433,33 @@ fn footing(
     body: Traits
     act: Act
 ) -> Footing {
-    let mut stands = Footing { feet: 0.0, push: 0.0 }
+    let mut stands = ADRIFT
     let scale = scale_of(c, body)
-    for k in 0..SEGMENTS {
-        let foot = parts.clamped(i * SEGMENTS + k)
-        break if foot.kind == EMPTY
-        continue if foot.kind != GRIP
-        for m in 0..SEGMENTS {
-            let leg = parts.clamped(i * SEGMENTS + m)
-            break if leg.kind == EMPTY
-            continue if leg.kind != MUSCLE || leg.to.x != foot.from.x || leg.to.y != foot.from.y
-            let at = wrapped(c.pos + turned(foot.to * scale, c.heading))
-            if place_at(places, at).rock < FOOTING {
-                // Those on its right by the one push, those on its left by the other, as they'd swim.
-                let middle = (leg.from.y + leg.to.y) * 0.5
-                let effort = if middle > 0.05 { act.right } else if middle < -0.05 { act.left } else {
-                    (act.right + act.left) * 0.5
-                }
-                let force = (leg.to - leg.from).length * leg.radius * 2.0 * PUSH
-                stands = Footing { feet: stands.feet + 1.0, push: stands.push + force * effort }
-            }
-            break
+    for m in 0..SEGMENTS {
+        let leg = parts.clamped(i * SEGMENTS + m)
+        break if leg.kind == EMPTY
+        continue if leg.kind != MUSCLE
+        // Those on its right by the one push, those on its left by the other, as they'd swim.
+        let middle = (leg.from.y + leg.to.y) * 0.5
+        let effort = if middle > 0.05 { act.right } else if middle < -0.05 { act.left } else {
+            (act.right + act.left) * 0.5
         }
+        let force = (leg.to - leg.from).length * leg.radius * 2.0 * PUSH * effort
+        let mut end = leg.to
+        let mut footed = false
+        for k in 0..SEGMENTS {
+            let foot = parts.clamped(i * SEGMENTS + k)
+            break if foot.kind == EMPTY
+            if foot.kind == GRIP && leg.to.x == foot.from.x && leg.to.y == foot.from.y {
+                end = foot.to
+                footed = true
+            }
+        }
+        let rock = place_at(places, wrapped(c.pos + turned(end * scale, c.heading))).rock
+        if footed && rock < FOOTING {
+            stands.feet += 1.0
+            stands.push += force
+        } else if !footed && rock < TOUCHING + leg.radius * scale { stands.creep += force }
     }
     stands
 }
@@ -1514,7 +1537,17 @@ impl Life {
                 got.stolen = (prey.energy as f32 * (got.flesh as f32 / prey.matter.max(1) as f32) * STOLEN) as u32
             }
             let size = grown(c, body)
-            got.effort = body.force * size * (act.left + act.right) * 0.5
+            let mut stands = ADRIFT
+            if body.force > 0.0 && !holding && act.loose < 0.5 {
+                let here = place_at(&places, c.pos)
+                if here.depth > 0.0 && here.rock < room_of(c, body) + 4.0 {
+                    stands = footing(&parts, &places, i, c, body, act)
+                }
+            }
+            got.effort = (body.force * (act.left + act.right) * 0.5 - stands.push * (1.0 - STEP)).max(0.0) * size
+            got.still = if act.target != 0 { 0.0 } else if body.force > 0.0 {
+                1.0 - ((act.left + act.right) * 0.5).clamp(0.0, 1.0)
+            } else { 1.0 }
             let day = lived(left, body, got)
 
             let mut random = Random::new(i as u32, tick, seed ^ 104729)
@@ -1628,12 +1661,9 @@ impl Life {
                 && place_at(&places, wrapped(foot)).rock < GRIP_ROOM
             let holds = grips || deep > 0.0 && fast < 0.01 && body.lift <= 0.0 && place.rock < room_of(c, body) + 0.4
             // On its feet it goes along the rock, the way it faces, and turns those to it.
-            let mut stands = Footing { feet: 0.0, push: 0.0 }
-            if body.legs > 0.0 && deep > 0.0 && !holding && act.loose < 0.5 {
-                stands = footing(&parts, &places, i, c, body, act)
-            }
             let walks = stands.feet > 0.0 && !grips
-            let out = if walks { way_out(&places, c.pos) } else { vec2(0.0, 0.0) }
+            let creeps = stands.creep > 0.0 && !walks && !grips
+            let out = if walks || creeps { way_out(&places, c.pos) } else { vec2(0.0, 0.0) }
             let along = vec2(-out.y, out.x)
             let turn = if walks {
                 let feet = turned(body.stance / body.legs.max(1.0), c.heading)
@@ -1673,7 +1703,15 @@ impl Life {
                 // It turns about its foot, which stays where it is.
                 foot - turned(body.foot * scale, after.heading) - c.pos + pushed * SLIPS
             } else {
-                turned(swim, c.heading) + pushed + (flow_at(place, c.pos, tick) + jitter) * slips + vec2(0.0, -rise)
+                let crept = if creeps {
+                    let fast = (stands.creep * CREEP / (own_drag + after.load) * size.sqrt()).min(FASTEST)
+                    along * (toward(c.heading).dot(along) * fast)
+                } else { vec2(0.0, 0.0) }
+                turned(swim, c.heading)
+                    + crept
+                    + pushed
+                    + (flow_at(place, c.pos, tick) + jitter) * slips
+                    + vec2(0.0, -rise)
             }
             after.pos = wrapped(c.pos + after.moved)
             // Rocks push it back out, by as much as it's in them: where the way is too narrow for it, it can't go.

@@ -893,6 +893,19 @@ fn the_big_dead_sink_whole_and_crumble() {
 }
 
 @test
+fn the_hungry_spare_energy_when_still() {
+    let body = Genome::luca().grown().traits(0.0)
+    let got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 }
+    let size = (body.weight * DENSITY) as u32
+    // What a day costs, by how much energy it has and how still it is.
+    let cost = (energy: u32, still: f32) => energy
+        - lived(Creature { matter: size, energy, ..NOBODY }, body, Got { still, ..got }).energy
+    assert(cost(100, 1.0) < cost(100, 0.0), "the hungry spend less when still")
+    assert(cost(100, 1.0) > 0, "but not nothing")
+    assert(cost(4000, 1.0) == cost(4000, 0.0), "those with enough spare nothing")
+}
+
+@test
 fn legs_walk_along_rock() {
     let mut gpu = wgpu::Gpu::headless()
     let mut went = [0.0; 2]
