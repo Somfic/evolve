@@ -4,7 +4,18 @@ use som::gpu
 use som::io
 use wgpu
 
-@const KIND_NAMES: [string; 9] = ["none", "leaf", "absorber", "mouth", "armour", "muscle", "eye", "whip", "feeler"]
+@const KIND_NAMES: [string; 10] = [
+    "none"
+    "leaf"
+    "absorber"
+    "mouth"
+    "armour"
+    "muscle"
+    "eye"
+    "whip"
+    "feeler"
+    "gill"
+]
 /// What a brain hears, in the order of its wires: senses, then memories.
 @const HEARD: [string; 18] = [
     "always"
@@ -26,10 +37,32 @@ use wgpu
     "memory 3"
     "memory 4"
 ]
+/// The same in a word or two.
+@const HEARD_SHORT: [string; 18] = [
+    "always on"
+    "energy"
+    "light"
+    "food here"
+    "food right"
+    "light ahead"
+    "light right"
+    "pain"
+    "sees near"
+    "sees right"
+    "sees leafy"
+    "sees big"
+    "feels one"
+    "feels right"
+    "memory 1"
+    "memory 2"
+    "memory 3"
+    "memory 4"
+]
 @const DECIDED: [string; 7] = ["push right", "push left", "bite", "memory 1", "memory 2", "memory 3", "memory 4"]
 
 pub fn kind_name(kind: u32) -> string = "{KIND_NAMES[kind as usize]}"
 pub fn heard(from: usize) -> string = "{HEARD[from]}"
+pub fn heard_short(from: usize) -> string = "{HEARD_SHORT[from]}"
 pub fn decided(to: usize) -> string = "{DECIDED[to]}"
 
 /// The wire from what's `heard` to what's `decided`.

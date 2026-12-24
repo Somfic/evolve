@@ -1,7 +1,8 @@
 //! Evolution in a sea, watched in a window. With `EVOLVE_TICKS=20000` it runs without one, says how things went, and
 //! `EVOLVE_SHOT=sea.png` then saves pictures. `EVOLVE_SAVE=file` keeps the world it ends with, and `EVOLVE_LOAD=file` goes on
 //! from one, with or without a window. `EVOLVE_SEED=2` is another world, and in one with `EVOLVE_BLIND=1` eyes tell nothing, with
-//! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes.
+//! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, and with
+//! `EVOLVE_AIRLESS=1` oxygen does nothing.
 use som::c
 use som::io
 use wgpu
@@ -25,6 +26,7 @@ pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
         sight: number("EVOLVE_BLIND", 0) == 0
         touch: number("EVOLVE_NUMB", 0) == 0
         mixing: number("EVOLVE_ALONE", 0) == 0
+        air: number("EVOLVE_AIRLESS", 0) == 0
     }
     let path: string? = io::get_env("EVOLVE_LOAD")
     if path { return open_world(gpu, path, rules) else e => @fail "{e}" }
@@ -51,7 +53,9 @@ fn main() {
         }
         let census = life.census(&mut gpu)
         let speed = part as f64 * 1000.0 / (now_ms() - start)
-        println("{census.line(life.tick)}, {speed.round()} ticks/s\n  {census.swimmers()}\n  {census.deaths()}")
+        println(
+            "{census.line(life.tick)}, {speed.round()} ticks/s\n  {census.swimmers()}\n  {census.air()}\n  {census.deaths()}"
+        )
     }
     let (species, ever) = tree.how_many(SPECIES)
     println("{species} species alive of {ever} there have been, {tree.remembered()} ancestors kept\n{tree.outline(2)}")

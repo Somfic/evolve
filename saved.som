@@ -6,7 +6,7 @@ use som::mem
 use wgpu
 
 /// Says what the file is, and which way of writing it.
-@const MARK: u32 = 1702259300
+@const MARK: u32 = 1702259301
 
 /// A file being written, or read: the items of a slice, just as they are in memory.
 pub struct Writing {
@@ -98,6 +98,8 @@ pub fn save_world(gpu: &mut wgpu::Gpu, life: &Life, tree: &Taxonomy, path: strin
     put_buffer(gpu, &mut out, &acts, STILL)
     put_buffer(gpu, &mut out, &life.water.nutrient.plain(), 0 as u32)
     put_buffer(gpu, &mut out, &life.water.detritus.plain(), 0 as u32)
+    put_buffer(gpu, &mut out, &life.water.oxygen.plain(), 0 as u32)
+    put_buffer(gpu, &mut out, &life.water.iron.plain(), 0 as u32)
     tree.save(&mut out)
     if c::fclose(file) != 0 || !out.well { fail "couldn't write all of {path}" }
 }
@@ -130,6 +132,8 @@ pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) ->
     let acts = from.some(count, STILL)
     let nutrient = from.some(CELLS, 0 as u32)
     let detritus = from.some(CELLS, 0 as u32)
+    let oxygen = from.some(CELLS, 0 as u32)
+    let iron = from.some(CELLS, 0 as u32)
 
     let mut life = Life::new(gpu, seed, rules)
     life.tick = tick
@@ -137,6 +141,10 @@ pub fn open_world(gpu: &mut wgpu::Gpu, path: string, rules: Rules = Rules {}) ->
     gpu.write(&mut water, nutrient.as_slice())
     let mut water = life.water.detritus.plain()
     gpu.write(&mut water, detritus.as_slice())
+    let mut water = life.water.oxygen.plain()
+    gpu.write(&mut water, oxygen.as_slice())
+    let mut water = life.water.iron.plain()
+    gpu.write(&mut water, iron.as_slice())
     // Which of those in the file is in each slot, and 1.
     let mut who: List<u32> = List::with_capacity(SLOTS)
     for _ in 0..SLOTS { who.push(0) }

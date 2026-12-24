@@ -16,6 +16,7 @@ pub struct Seen {
     pub near: gpu::Buffer<Near>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
+    pub oxygen: gpu::Buffer<u32>
     pub tick: u32
     pub behind: f32
     /// The creature being followed, and 1; 0 for none.
@@ -40,6 +41,7 @@ impl Seen {
         near: life.where_.near
         nutrient: life.water.nutrient.plain()
         detritus: life.water.detritus.plain()
+        oxygen: life.water.oxygen.plain()
         tick: life.tick
         behind
         followed
@@ -152,6 +154,7 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
         + vec3(0.02, 0.09, 0.13) * light
         + vec3(0.12, 0.07, 0.03) * amount(&seen.detritus, pos)
         + vec3(0.0, 0.03, 0.06) * amount(&seen.nutrient, pos)
+        + vec3(0.0, 0.05, 0.045) * amount(&seen.oxygen, pos)
     if seen.followed != 0 { colour = colour + aware(seen, pos, pixel) }
     // From far off the rings would be thinner than a pixel.
     if seen.wakes && pixel < 0.3 {
@@ -291,6 +294,7 @@ pub fn watch() {
     let mut seed = life.seed
     let mut specimens = Specimens::new(&mut gpu, &mut ui, &life)
     let mut view = TreeView::new(&mut gpu, &mut ui)
+    let mut brain = BrainView::new(&mut gpu, &mut ui)
     let mut note = ""
     let mut legend = true
     let mut camera = Camera::whole()
@@ -387,6 +391,7 @@ pub fn watch() {
             seen.from = middle
             seen.heading = last.creature.heading - last.creature.spun * behind
             seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
+            brain.draw(&mut gpu, &last, seen.perceived.senses, seen.time)
             if seen.perceived.felt != 0 {
                 felt = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.felt - 1)
             }
@@ -416,6 +421,7 @@ pub fn watch() {
             perceived: seen.perceived
             noticed
             felt
+            brain: brain.handle
             note: "{note}"
         }
         ui.begin(&window)

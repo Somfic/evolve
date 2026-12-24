@@ -17,6 +17,17 @@ pub @const MATTER_PER_CELL: u32 = 12288
 @const DETRITUS_SPREAD: u32 = 60
 /// One in this many of the detritus falls apart into nutrients by itself, each tick.
 @const DECAY: u32 = 4096
+/// Water full of oxygen has this much in a cell. It isn't matter as bodies are, so it's made and lost: leaves make it, gills
+/// use it up, and it escapes to the air.
+pub @const AIRY: u32 = 4096
+@const OXYGEN_SPREAD: u32 = 12
+/// One in this many of the oxygen in a cell escapes, each tick.
+@const ESCAPE: u32 = 512
+/// The iron dissolved in each cell when the world begins. Oxygen rusts it before any stays in the water, as it did in the
+/// first seas.
+pub @const IRON: u32 = 30000
+/// One in this many of the oxygen in a cell meets iron, each tick, while there is some.
+@const RUSTING: u32 = 4
 /// A year, in ticks.
 @const YEAR: f32 = 6000.0
 
@@ -67,8 +78,11 @@ pub fn flow_at(pos: Vec2, tick: u32) -> Vec2 {
 pub struct Water {
     pub nutrient: gpu::Atomic<u32>
     pub detritus: gpu::Atomic<u32>
+    pub oxygen: gpu::Atomic<u32>
+    pub iron: gpu::Atomic<u32>
     pub nutrient_change: gpu::Atomic<i32>
     pub detritus_change: gpu::Atomic<i32>
+    pub oxygen_change: gpu::Atomic<i32>
     spare: gpu::Atomic<u32>
 }
 
@@ -78,14 +92,19 @@ impl Water {
         let water = Water {
             nutrient: gpu.atomics(CELLS)
             detritus: gpu.atomics(CELLS)
+            oxygen: gpu.atomics(CELLS)
+            iron: gpu.atomics(CELLS)
             nutrient_change: gpu.atomics(CELLS)
             detritus_change: gpu.atomics(CELLS)
+            oxygen_change: gpu.atomics(CELLS)
             spare: gpu.atomics(CELLS)
         }
         let mut nutrient = water.nutrient.plain()
         let mut detritus = water.detritus.plain()
         gpu.fill(&mut nutrient, (_i) => MATTER_PER_CELL / 2)
         gpu.fill(&mut detritus, (_i) => MATTER_PER_CELL / 2)
+        let mut iron = water.iron.plain()
+        gpu.fill(&mut iron, (_i) => IRON)
         water
     }
 
@@ -103,8 +122,21 @@ impl Water {
                 nutrient.set(i, (nutrient.get(i) as i32 + nutrient_change.get(i)) as u32 + rotted)
             }
         })
+        let (oxygen, iron, oxygen_change) = (.oxygen, .iron, .oxygen_change)
+        gpu.each(CELLS, (i) => {
+            if i < oxygen.len && i < iron.len && i < oxygen_change.len {
+                // Those who breathe in one cell may together ask for more than there is.
+                let there = (oxygen.get(i) as i32 + oxygen_change.get(i)).max(0) as u32
+                let rusts = ((there + RUSTING - 1) / RUSTING).min(iron.get(i))
+                iron.set(i, iron.get(i) - rusts)
+                let left = there - rusts
+                oxygen.set(i, left - (left + ESCAPE - 1) / ESCAPE)
+            }
+        })
         spread(gpu, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD)
         spread(gpu, &mut .detritus, &mut .spare, DETRITUS_SPREAD)
+        spread(gpu, &mut .oxygen, &mut .spare, OXYGEN_SPREAD)
+        gpu.clear(&mut .oxygen_change)
         gpu.clear(&mut .nutrient_change)
         gpu.clear(&mut .detritus_change)
     }

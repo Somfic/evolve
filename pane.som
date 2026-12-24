@@ -27,6 +27,7 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         eye: 0.0
         whip: 0.0
         feeler: 0.0
+        gill: 0.0
         force: 0.0
         area: 0.0
         weight: 0.0
@@ -98,12 +99,15 @@ impl Portrait {
             "It swims, and has an eyespot: enough to tell which way it's lighter, and that something is near."
         } else { "It swims, but blind: it has no eyes." }
         let wary = if .traits.feeler > 0.0 { " It feels others swim near." } else { "" }
+        let breath = if .traits.gill > 0.0 {
+            " Its gills take oxygen from the water, so that swimming costs it less."
+        } else { "" }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
             " Of its children, {(mixes * 100.0).round()}% have genes of one like it near too, if there is one."
         }
-        "{food} {way}{wary}{guard}{mixing}"
+        "{food} {way}{wary}{breath}{guard}{mixing}"
     }
 
     /// What it's doing this moment.
@@ -130,7 +134,8 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     5 => ("Muscle", "Pushes it through the water")
     6 => ("Eye", "Senses light and what is near")
     7 => ("Whip", "Moves a small body cheaply")
-    _ => ("Feeler", "Feels others swimming near")
+    8 => ("Feeler", "Feels others swimming near")
+    _ => ("Gill", "Breathes oxygen, to swim for less")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -148,11 +153,11 @@ impl Specimens {
         let mut traits: List<Traits> = List::empty()
         let mut parts: List<Part> = List::empty()
         let mut acts: List<Act> = List::empty()
-        for kind in 1..9 {
+        for kind in 1..10 {
             let mut genome = Genome::luca()
             let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else if kind == 7 {
                 (2.4, 0.12)
-            } else if kind == 8 { (1.8, 0.15) } else { (1.3, 1.5) }
+            } else if kind == 8 { (1.8, 0.15) } else if kind == 9 { (1.6, 0.7) } else { (1.3, 1.5) }
             genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
             let shape = genome.grown()
             for part in shape.parts { parts.push(part) }
@@ -167,7 +172,7 @@ impl Specimens {
         seen.acts = gpu.upload(acts.as_slice())
         let mut pictures: List<gpu::Texture> = List::empty()
         let mut handles: List<usize> = List::empty()
-        for _ in 0..8 {
+        for _ in 0..9 {
             let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
             handles.push(ui.image_of(picture))
             pictures.push(picture)
@@ -318,6 +323,8 @@ pub struct Panels {
     pub perceived: Perceived
     pub noticed: Portrait
     pub felt: Portrait
+    /// The picture of its brain.
+    pub brain: usize
     /// What was last done, like saving the world.
     pub note: string
 }
@@ -425,6 +432,16 @@ fn world(ctx: Ctx, shown: &Panels, tree: &Taxonomy, tallest: f32) -> (CuiRect, b
     bar(ctx, "The dead", census.by_dead as f32 / all, colour_of(ABSORBER))
     bar(ctx, "The living", census.by_living as f32 / all, colour_of(MOUTH))
     cui_gap(ctx, 4.0)
+    titled(
+        ctx
+        "The water"
+        13.0
+        FAINT
+        "Leaves make oxygen. At first iron in the water takes it all; once that has rusted, it stays. It harms bodies with no gills a little, and lets those with gills swim for less."
+    )
+    bar(ctx, "Oxygen", census.oxygen, colour_of(GILL))
+    if census.iron > 0 { bar(ctx, "Iron left", census.iron as f32 / IRON as f32, vec3(0.75, 0.42, 0.25)) }
+    cui_gap(ctx, 4.0)
     let (species, _) = tree.how_many(SPECIES)
     let (kingdoms, _) = tree.how_many(0)
     say(ctx, "{species} species, in {kingdoms} {if kingdoms == 1 { "kingdom" } else { "kingdoms" }}", 13.0, FAINT)
@@ -496,6 +513,8 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     if p.thinks {
         senses(ctx, tree, shown)
         cui_separator(ctx)
+        thoughts(ctx, shown)
+        cui_separator(ctx)
     }
     let diet = p.diet()
     say(ctx, "What it lives on", 13.0, FAINT)
@@ -520,6 +539,52 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     )
     cui_box_end(ctx)
     (at, export)
+}
+
+/// Its brain at work.
+fn thoughts(ctx: Ctx, shown: &Panels) {
+    titled(
+        ctx
+        "Its brain"
+        13.0
+        FAINT
+        "What it hears is on the left, what it keeps in mind in the middle, what it decides on the right. A nerve lights up as something goes along it: green urges on, red holds back. Grey ones are quiet now."
+    )
+    row(ctx, 4.0)
+    let mut names: CuiBox = zeroed()
+    names.width = fixed(66.0)
+    cui_column_begin(ctx, &names)
+    for from in 0..HEARS {
+        let mut line: CuiBox = zeroed()
+        line.height = fixed(HEARD_ROW)
+        cui_box_begin(ctx, &line)
+        let told = if from < SENSES { shown.perceived.senses.values[from] } else { 0.0 }
+        say(ctx, heard_short(from), 10.5, if told.abs() > 0.05 { PLAIN } else { FAINT })
+        cui_box_end(ctx)
+    }
+    cui_box_end(ctx)
+    let mut size: CuiImageOpts = zeroed()
+    size.width = fixed(BRAIN_WIDE)
+    size.height = fixed(BRAIN_HIGH)
+    cui_image_ex(ctx, shown.brain, &size)
+    let mut names: CuiBox = zeroed()
+    names.width = fixed(60.0)
+    cui_column_begin(ctx, &names)
+    let mut top = 0.0
+    for to in 0..DECISIONS {
+        let high = decided_at(to).y - 8.0
+        cui_gap(ctx, high - top)
+        let mut line: CuiBox = zeroed()
+        line.height = fixed(16.0)
+        cui_box_begin(ctx, &line)
+        say(ctx, decided(to), 10.5, PLAIN)
+        cui_box_end(ctx)
+        top = high + 16.0
+    }
+    // As tall as the picture, or the row would put it in the middle.
+    cui_gap(ctx, BRAIN_HIGH - top)
+    cui_box_end(ctx)
+    cui_box_end(ctx)
 }
 
 /// What it senses now.

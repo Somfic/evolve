@@ -25,6 +25,13 @@ pub @const FOUNDERS: usize = 512
 @const BURN_YIELD: f32 = 0.8
 /// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
 @const EFFORT: f32 = 48.0
+/// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
+/// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost.
+@const BREATH: f32 = 120.0
+@const SPARED: f32 = 0.7
+/// Oxygen harms what isn't made for it: how much more upkeep a body has in water full of it. One that's for a tenth part gill
+/// or more has none of that.
+@const POISON: f32 = 0.25
 /// Energy a unit of body area can keep.
 @const STORE: f32 = 8192.0
 /// The chance of dying each tick whatever happens.
@@ -137,6 +144,8 @@ pub struct Got {
     pub stolen: u32
     /// How hard its muscles and whips pushed.
     pub effort: f32
+    /// How full of oxygen its water is, 0 to 1.
+    pub air: f32 = 0.0
 }
 
 /// What a tick does to a creature's own matter and energy, and what of it goes back to the water.
@@ -146,6 +155,8 @@ pub struct Day {
     pub energy: u32
     /// Burned, and back in the water as nutrients.
     pub burned: u32
+    /// Oxygen used up, as much as the energy it spared.
+    pub breathed: u32
     pub starved: bool
 }
 
@@ -158,13 +169,17 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     let built = (eaten / 2).min(room - got.nutrient.min(room))
     let burned = eaten - built
     let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
-    let spent = (traits.upkeep * size + got.effort * EFFORT).ceil() as u32 + got.nutrient
+    let effort = got.effort * EFFORT
+    let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
+    let harm = traits.upkeep * size * POISON * got.air * (1.0 - (traits.gill / traits.area.max(0.01) * 10.0).min(1.0))
+    let spent = (traits.upkeep * size + harm + effort - spared).ceil() as u32 + got.nutrient
     let held = c.energy + gained
     let most = (traits.area * size * STORE) as u32
     Day {
         matter: c.matter + got.nutrient + built
         energy: (held - spent.min(held)).min(most)
         burned
+        breathed: spared as u32
         starved: held <= spent
     }
 }
@@ -231,6 +246,9 @@ pub struct Life {
     pub where_: Whereabouts
     pub acts: gpu::Buffer<Act>
     next_acts: gpu::Buffer<Act>
+    /// The slots of those who have something to decide, side by side, and how many they are.
+    thinkers: gpu::Atomic<u32>
+    thinking: gpu::Atomic<u32>
     /// The parent, and 1, that has claimed each empty slot; 0 for none.
     claims: gpu::Atomic<u32>
     leaf_asked: gpu::Atomic<u32>
@@ -261,6 +279,8 @@ pub struct Rules {
     pub touch: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
     pub mixing: bool = true
+    /// Whether oxygen does anything, good or bad. Leaves make it all the same.
+    pub air: bool = true
 }
 
 /// Leaf areas are added up in this part of a unit, as whole numbers.
@@ -525,6 +545,8 @@ impl Life {
             }
             acts: gpu.buffer(SLOTS)
             next_acts: gpu.buffer(SLOTS)
+            thinkers: gpu.atomics(SLOTS)
+            thinking: gpu.atomics(1)
             claims: gpu.atomics(SLOTS)
             leaf_asked: gpu.atomics(CELLS)
             nutrient_asked: gpu.atomics(CELLS)
@@ -672,16 +694,34 @@ impl Life {
             }
         })
 
-        // Everyone looks round, thinks, and bites what their mouths touch.
+        // Nothing with no muscle or mouth has anything to decide. The rest go in a list, so that the GPU, which works on many
+        // at once, isn't held up by a few among many with nothing to do; about in the order of their squares, as those near
+        // each other look at the same others.
         let around = .around()
+        let (thinkers, thinking) = (.thinkers, .thinking)
+        gpu.clear(&mut .thinking)
+        gpu.each(SLOTS, (n) => {
+            if n as u32 < around.starts.clamped(SQUARES * SQUARES) && thinking.len > 0 {
+                let slot = around.near.clamped(n).slot
+                let body = around.traits.clamped(slot as usize)
+                if body.swims() || body.mouth > 0.0 {
+                    let to = thinking.add(0, 1) as usize
+                    if to < thinkers.len { thinkers.set(to, slot) }
+                }
+            }
+        })
+        gpu.fill(&mut .next_acts, (_i) => STILL)
+
+        // They look round, think, and bite what their mouths touch.
         let (genomes, before) = (.genomes, .acts)
-        gpu.fill(&mut .next_acts, (i) => {
+        let (thinkers, thinking) = (.thinkers.plain(), .thinking.plain())
+        let acts = .next_acts.scattered()
+        gpu.each(SLOTS, (n) => {
+            if n as u32 >= thinking.clamped(0) { return }
+            let i = thinkers.clamped(n) as usize
             let c = around.creatures.clamped(i)
-            if c.matter == 0 { return STILL }
             let body = around.traits.clamped(i)
-            // Nothing with no muscle or mouth has anything to decide.
-            if !body.swims() && body.mouth <= 0.0 { return STILL }
-            if splits(i, c, body, &around.claimed, tick, seed) { return STILL }
+            if splits(i, c, body, &around.claimed, tick, seed) { return }
             let mut memory = before.clamped(i).memory
             // The slot's last creature's memory isn't its own.
             if c.born + 1 >= tick { memory = [0.0; 4] }
@@ -699,7 +739,7 @@ impl Life {
                     if j < bite_asked.len { bite_asked.add(j, act.bite) }
                 }
             }
-            act
+            if i < acts.len { acts.set(i, act) }
         })
         mem::swap(&mut .acts, &mut .next_acts)
 
@@ -720,6 +760,7 @@ impl Life {
         let nutrient_total = .nutrient_asked.plain()
         let detritus_total = .detritus_asked.plain()
         let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
+        let (oxygen, oxygen_change) = (.water.oxygen.plain(), .water.oxygen_change)
         let claimed = .claims.plain()
         let taken_from = .bitten.plain()
         let genomes = .genomes.scattered()
@@ -794,6 +835,7 @@ impl Life {
 
             let mut got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: 0.0 }
             let cell = cell_of(c.pos)
+            if rules.air { got.air = (oxygen.clamped(cell) as f32 / AIRY as f32).min(1.0) }
             let want = wants(c, body)
             let cover = leaf_total.clamped(cell) as f32 / LEAF_PARTS
             if sun { got.light = light_at(c.pos, tick) * want.leaf * (CELL_AREA / cover.max(CELL_AREA)) }
@@ -826,6 +868,9 @@ impl Life {
                 nutrient_change.add(cell, day.burned as i32 - got.nutrient as i32)
                 let corpse = if dies { day.matter as i32 } else { 0 }
                 detritus_change.add(cell, corpse - got.detritus as i32)
+            }
+            if cell < oxygen_change.len {
+                oxygen_change.add(cell, (got.light * LIGHT_YIELD) as i32 - day.breathed as i32)
             }
             if dies { return NOBODY }
             let mut after = left
@@ -860,6 +905,7 @@ impl Life {
         let (counts, creatures, traits, parts, tick) = (.counts, .creatures, .traits, .parts, .tick)
         let (acts, genomes) = (.acts, .genomes)
         let (nutrient, detritus) = (.water.nutrient.plain(), .water.detritus.plain())
+        let (oxygen, iron) = (.water.oxygen.plain(), .water.iron.plain())
         gpu.clear(&mut .counts)
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
@@ -878,6 +924,10 @@ impl Life {
                 if body.armour > 0.0 { counts.add(8, 1) }
                 if body.whip > 0.0 { counts.add(22, 1) }
                 if body.feeler > 0.0 { counts.add(23, 1) }
+                if body.gill > 0.0 {
+                    counts.add(29, 1)
+                    if body.swims() { counts.add(30, 1) }
+                }
                 if body.swims() {
                     counts.add(21, 1)
                     if body.mouth <= 0.0 { counts.add(24, 1) }
@@ -907,6 +957,8 @@ impl Life {
             if counts.len >= 32 {
                 counts.add(12, nutrient.clamped(i))
                 counts.add(13, detritus.clamped(i))
+                counts.add(27, oxygen.clamped(i).min(AIRY))
+                counts.add(28, iron.clamped(i) / 16)
             }
         })
         let mut n = [0 as u32; 32]
@@ -928,6 +980,10 @@ impl Life {
             feelers: n[23]
             mixes: n[25] as f32 / 1000.0 / n[0].max(1) as f32
             of_two: n[26]
+            oxygen: n[27] as f32 / (CELLS as u32 * AIRY) as f32
+            iron: (n[28] as u64 * 16 / CELLS as u64) as u32
+            gills: n[29]
+            swim_with_gills: n[30]
             swimming_prey: n[24]
             eyes: n[7]
             armoured: n[8]
@@ -963,6 +1019,11 @@ pub struct Census {
     /// How keen they are to mix genes, 0 to 1, and how many have those of two.
     pub mixes: f32
     pub of_two: u32
+    /// How full of oxygen the water is, 0 to 1, and how much iron a cell still has.
+    pub oxygen: f32
+    pub iron: u32
+    pub gills: u32
+    pub swim_with_gills: u32
     /// How many swim, by muscle or whip, and how many of those have no mouth.
     pub swimmers: u32
     pub swimming_prey: u32
@@ -1002,6 +1063,11 @@ impl Census {
     pub fn deaths(&self) -> string {
         let d = .died
         "died, no mouth: hunger {d[0]}, eaten {d[1]}, chance {d[2]}; with one: hunger {d[3]}, eaten {d[4]}, chance {d[5]}"
+    }
+
+    /// How much oxygen there is, and who uses it.
+    pub fn air(&self) -> string {
+        "oxygen {(.oxygen * 100.0).round()}%, iron {.iron}, gills {.gills}, of those that swim {.swim_with_gills}"
     }
 
     /// How those that swim are.

@@ -1,0 +1,117 @@
+@draft file
+//! A brain at work, drawn: what the followed creature hears on the left, what it keeps in mind in the middle, what it
+//! decides on the right, and what goes along each nerve between them.
+use som::gpu
+use wgpu
+
+@const WIDE: usize = 320
+@const HIGH: usize = 560
+/// The picture is this big in the panel, in points, and each thing heard has a row this high.
+pub @const BRAIN_WIDE: f32 = 160.0
+pub @const BRAIN_HIGH: f32 = 280.0
+pub @const HEARD_ROW: f32 = 280.0 / 18.0
+
+/// A nerve from one place to another: `signal` is what goes along it now, urging on above 0 and holding back below, and
+/// `strength` how strong it is whether or not anything does.
+@Copy
+struct Nerve {
+    from: Vec2
+    to: Vec2
+    signal: f32
+    strength: f32
+}
+
+/// A place nerves meet, and what's there now, -1 to 1.
+@Copy
+struct Knot {
+    at: Vec2
+    now: f32
+}
+
+@const NERVES: usize = 128
+@const KNOTS: usize = 32
+
+/// Where things are in the picture, in points.
+fn heard_at(from: usize) -> Vec2 = vec2(6.0, (from as f32 + 0.5) * HEARD_ROW)
+fn kept_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE * 0.55, BRAIN_HIGH * (0.56 + 0.13 * to as f32))
+pub fn decided_at(to: usize) -> Vec2 = vec2(BRAIN_WIDE - 6.0, BRAIN_HIGH * (0.2 + 0.3 * to as f32))
+
+pub struct BrainView {
+    picture: gpu::Texture
+    pub handle: usize
+    nerves: gpu::Buffer<Nerve>
+    knots: gpu::Buffer<Knot>
+}
+
+impl BrainView {
+    pub fn new(gpu: &mut wgpu::Gpu, ui: &mut cui::Ui) -> BrainView {
+        let picture: gpu::Texture = gpu.blank(WIDE, HIGH)
+        BrainView { picture, handle: ui.image_of(picture), nerves: gpu.buffer(NERVES), knots: gpu.buffer(KNOTS) }
+    }
+
+    /// Draws the brain of `p`, which senses `senses`, at `time` in seconds.
+    pub fn draw(&mut self, gpu: &mut wgpu::Gpu, p: &Portrait, senses: Senses, time: f32) {
+        let memory = p.act.memory
+        let thought = think(&p.genome.wires, senses, memory)
+        let mut nerves: List<Nerve> = List::with_capacity(NERVES)
+        let mut knots: List<Knot> = List::with_capacity(KNOTS)
+        for from in 0..HEARS {
+            let told = if from < SENSES { senses.values[from] } else { memory[from - SENSES] }
+            knots.push(Knot { at: heard_at(from), now: told })
+            for to in 0..MEMORY {
+                let wire = p.genome.wires[remembering(from, to)]
+                if wire != 0.0 {
+                    nerves.push(
+                        Nerve { from: heard_at(from), to: kept_at(to), signal: told * wire, strength: wire.abs() }
+                    )
+                }
+            }
+            // What's decided goes by what has just been made of the memories, so those nerves start there.
+            let said = if from < SENSES { told } else { thought.memory[from - SENSES] }
+            let start = if from < SENSES { heard_at(from) } else { kept_at(from - SENSES) }
+            for to in 0..DECISIONS {
+                let wire = p.genome.wires[deciding(from, to)]
+                if wire != 0.0 {
+                    nerves.push(Nerve { from: start, to: decided_at(to), signal: said * wire, strength: wire.abs() })
+                }
+            }
+        }
+        for to in 0..MEMORY { knots.push(Knot { at: kept_at(to), now: thought.memory[to] }) }
+        for decided, to in [thought.right, thought.left, if thought.bite > 0.0 { 1.0 } else { 0.0 }] {
+            knots.push(Knot { at: decided_at(to), now: decided })
+        }
+        let (many, all) = (nerves.len, knots.len)
+        gpu.write(&mut .nerves, nerves.as_slice())
+        gpu.write(&mut .knots, knots.as_slice())
+
+        let (nerves, knots) = (.nerves, .knots)
+        gpu.fill(&mut .picture, (p) => {
+            let at = (p as Vec2 + vec2(0.5)) * (BRAIN_WIDE / WIDE as f32)
+            let mut colour = vec3(0.035, 0.055, 0.085)
+            for k in 0..many {
+                let n = nerves.clamped(k)
+                let much = (n.signal.abs() * 0.8).min(1.0)
+                let off = from_line(at, n.from, n.to)
+                let near = 1.0 - off.smoothstep(0.2 + 0.7 * much, 0.9 + 1.1 * much)
+                if near > 0.0 {
+                    let hue = if n.signal >= 0.0 { vec3(0.35, 0.90, 0.55) } else { vec3(0.98, 0.35, 0.35) }
+                    // Beads that run along it the way the signal goes, faster for a stronger one.
+                    let along = (at - n.from).dot((n.to - n.from).normalized)
+                    let bead = ((along * 0.35 - time * 7.0).sin() * 0.5 + 0.5) * much
+                    let idle = vec3(0.50, 0.58, 0.70) * (0.5 + 0.3 * n.strength.min(1.6))
+                    colour = colour.mix(idle.mix(hue, much), near * (0.45 + 0.45 * much + 0.2 * bead))
+                }
+            }
+            for k in 0..all {
+                let knot = knots.clamped(k)
+                let much = knot.now.abs().min(1.0)
+                let off = (at - knot.at).length
+                let hue = if knot.now >= 0.0 { vec3(0.35, 0.90, 0.55) } else { vec3(0.98, 0.35, 0.35) }
+                let within = 1.0 - off.smoothstep(4.0, 4.8)
+                colour = colour.mix(vec3(0.16, 0.20, 0.26).mix(hue, much), within)
+                colour = colour.mix(vec3(0.75, 0.82, 0.9), 0.5 * (1.0 - (off - 4.4).abs().smoothstep(0.2, 0.9)))
+            }
+            rgba(colour as Color, 1.0)
+        })
+    }
+}

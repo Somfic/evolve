@@ -35,7 +35,7 @@ struct Sighting {
     shares: u32
     /// Muscle and eye, a byte each; its size; and 4 bits each of how many parts it has and how many are twins.
     more: u32
-    /// Whip and feeler, a byte each.
+    /// Whip, feeler and gill, a byte each.
     rest: u32
 }
 
@@ -50,6 +50,7 @@ fn form_of(s: Sighting) -> Form {
         byte(s.more, 8)
         byte(s.rest, 0)
         byte(s.rest, 8)
+        byte(s.rest, 16)
     ]
     let mut sum = 0.0
     for share in shares { sum += share }
@@ -226,7 +227,7 @@ impl Taxonomy {
                     | size << 16
                     | (count.max(1) - 1).min(15) << 24
                     | twins.min(15) << 28
-                rest: part(body.whip) | part(body.feeler) << 8
+                rest: part(body.whip) | part(body.feeler) << 8 | part(body.gill) << 16
             }
         })
         gpu.read(&.noted, .notes.as_slice_mut())

@@ -10,7 +10,8 @@ pub fn colour_of(kind: u32) -> Vec3 = match kind {
     5 => vec3(0.93, 0.52, 0.62)
     6 => vec3(0.90, 0.92, 0.98)
     7 => vec3(0.96, 0.80, 0.48)
-    _ => vec3(0.68, 0.52, 0.96)
+    8 => vec3(0.68, 0.52, 0.96)
+    _ => vec3(0.16, 0.74, 0.74)
 }
 
 /// A number from 0 to 1 for each whole place, and blended between them.
@@ -59,7 +60,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         let along = part.to * scale - from
         let length = along.length.max(0.001)
         // Threads are drawn a little thicker than they are, to be seen.
-        let radius = if part.kind == WHIP || part.kind == FEELER {
+        let radius = if part.kind == WHIP || part.kind == FEELER || part.kind == GILL {
             (part.radius * scale).max(pixel * 0.8).max(0.05)
         } else {
             part.radius * scale
@@ -88,6 +89,11 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
         if part.kind == ABSORBER {
             let round = off.y.atan2(off.x + 0.001) + s * length / radius.max(0.01) * 2.0
             wide = wide * (1.0 + 0.07 * clear * (round * 14.0 + time * 0.2).sin())
+        }
+        if part.kind == GILL {
+            // Fine threads side by side, that wave a little.
+            let thread = (x / radius.max(0.08) * 7.0 + y.abs() / radius.max(0.08) * 1.5 - time * 0.12).sin() * 0.5 + 0.5
+            wide = wide * (1.25 - 0.55 * thread * clear)
         }
         let apart = off.length
         let mut inner = wide - apart

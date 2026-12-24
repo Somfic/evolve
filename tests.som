@@ -321,6 +321,30 @@ fn some_come_to_mix_genes() {
 }
 
 @test
+fn oxygen_harms_or_helps() {
+    let tail = Segment { kind: MUSCLE, parent: 0, angle: f32::PI, length: 2.0, width: 0.8, mirror: 0 }
+    let gill = Segment { kind: GILL, parent: 0, angle: 0.0, length: 1.0, width: 0.4, mirror: 0 }
+    let c = Creature { matter: 4000000, energy: 20000, ..NOBODY }
+    let left = (parts: &[Segment], air: f32) => {
+        let t = cell_with(parts).grown().traits(0.0)
+        lived(c, t, Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: t.force, air }).energy
+    }
+    assert(left(&[tail], 1.0) < left(&[tail], 0.0), "without gills it's a poison")
+    assert(left(&[tail, gill], 1.0) > left(&[tail, gill], 0.0), "with them it spares energy")
+    assert(left(&[tail, gill], 1.0) < c.energy, "but gives none")
+}
+
+@test
+fn leaves_fill_the_sea_with_oxygen() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut life = Life::new(&mut gpu, 1)
+    let first = life.census(&mut gpu)
+    assert(first.oxygen == 0.0 && first.iron > 0, "it begins with iron and no oxygen")
+    run(&mut life, &mut gpu, 6000)
+    assert(life.census(&mut gpu).iron < first.iron, "which rusts as leaves make some")
+}
+
+@test
 fn bodies_stay_within_reach() {
     let mut random = Random::new(11)
     let mut genome = Genome::luca()
