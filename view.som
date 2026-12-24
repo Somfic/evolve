@@ -12,8 +12,8 @@ pub struct Seen {
     pub traits: gpu::Buffer<Traits>
     pub parts: gpu::Buffer<Part>
     pub acts: gpu::Buffer<Act>
-    pub first: gpu::Buffer<u32>
-    pub after: gpu::Buffer<u32>
+    pub starts: gpu::Buffer<u32>
+    pub near: gpu::Buffer<Near>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
     pub tick: u32
@@ -34,8 +34,8 @@ impl Seen {
         traits: life.traits
         parts: life.parts
         acts: life.acts
-        first: life.where_.first.plain()
-        after: life.where_.after.plain()
+        starts: life.where_.starts
+        near: life.where_.near
         nutrient: life.water.nutrient.plain()
         detritus: life.water.detritus.plain()
         tick: life.tick
@@ -152,12 +152,10 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
     if seen.followed != 0 { colour = colour + aware(seen, pos, pixel) }
     for dy in 0..3 {
         for dx in 0..3 {
-            let mut next = seen.first.clamped(square(pos, dx - 1, dy - 1))
-            let mut steps = 0
-            while next != 0 && steps < 512 {
-                let i = (next - 1) as usize
-                next = seen.after.clamped(i)
-                steps += 1
+            let square = square(pos, dx - 1, dy - 1)
+            let from = seen.starts.clamped(square)
+            for n in from..(seen.starts.clamped(square + 1).min(from + 512)) {
+                let i = seen.near.clamped(n as usize).slot as usize
                 let c = seen.creatures.clamped(i)
                 let way = way_to(c.pos - c.moved * seen.behind, pos)
                 continue if way.length > REACH + pixel

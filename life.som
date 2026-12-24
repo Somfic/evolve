@@ -182,9 +182,32 @@ pub fn way_to(a: Vec2, b: Vec2) -> Vec2 = wrapped(b - a + vec2(SIZE * 0.5)) - ve
 /// Who is where: squares as wide as a body's reach, `first` holding one creature in each and `after` for each creature
 /// the next, both plus 1, 0 ending it. Lists are in no order, so what's found must not go by it.
 @Copy
+/// A creature as others notice it first: enough to pass over most of them without reading the rest.
+@Copy
+pub struct Near {
+    pub pos: Vec2
+    pub slot: u32
+    /// How strongly its swimming is felt one away, by a feeler that feels it as it is; 0 for who only drifts.
+    pub wake: f32
+}
+
+/// Everyone alive, those in the same square side by side: `near` holds them, square after square, and square `s` has those
+/// from `starts[s]` up to `starts[s + 1]`. In what order within a square differs from run to run, so nothing may go by it.
 pub struct Whereabouts {
-    pub first: gpu::Atomic<u32>
-    pub after: gpu::Atomic<u32>
+    tally: gpu::Atomic<u32>
+    rows: gpu::Buffer<u32>
+    order: gpu::Atomic<u32>
+    pub starts: gpu::Buffer<u32>
+    pub near: gpu::Buffer<Near>
+}
+
+/// How strongly a body is felt that swims as `act` says.
+fn wake_of(c: Creature, body: Traits, act: Act) -> f32 {
+    if !body.swims() { return 0.0 }
+    let size = scale_of(c, body)
+    let push = body.push_right * act.right + body.push_left * act.left
+    let fast = (push.length / body.drag.x * size).min(FASTEST)
+    fast * body.reach * size
 }
 
 pub @const SQUARES: usize = 128
@@ -259,9 +282,8 @@ struct Around {
     pub creatures: gpu::Buffer<Creature>
     pub traits: gpu::Buffer<Traits>
     pub parts: gpu::Buffer<Part>
-    pub acts: gpu::Buffer<Act>
-    pub first: gpu::Buffer<u32>
-    pub after: gpu::Buffer<u32>
+    pub starts: gpu::Buffer<u32>
+    pub near: gpu::Buffer<Near>
     pub claimed: gpu::Buffer<u32>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
@@ -289,14 +311,15 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u3
         let gape = mouth.radius * scale + 0.15
         for dy in 0..3 {
             for dx in 0..3 {
-                let mut next = a.first.clamped(square(lips, dx - 1, dy - 1))
-                while next != 0 {
-                    let j = (next - 1) as usize
-                    next = a.after.clamped(j)
+                let at = square(lips, dx - 1, dy - 1)
+                for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
+                    let it = a.near.clamped(n as usize)
+                    let j = it.slot as usize
                     continue if j == i
+                    let way = way_to(it.pos, lips)
+                    continue if way.length > REACH + gape
                     let other = a.creatures.clamped(j)
-                    let way = way_to(other.pos, lips)
-                    continue if way.length > REACH + gape || related(me, i, other, j)
+                    continue if related(me, i, other, j)
                     let its = a.traits.clamped(j)
                     let its_scale = scale_of(other, its)
                     continue if way.length > its.reach * its_scale + gape
@@ -392,32 +415,25 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, rules: Ru
     let mut seen_way = vec2(0.0, 0.0)
     for dy in 0..5 {
         for dx in 0..5 {
-            let mut next = a.first.clamped(square(me.pos, dx - 2, dy - 2))
-            while next != 0 {
-                let j = (next - 1) as usize
-                next = a.after.clamped(j)
+            let at = square(me.pos, dx - 2, dy - 2)
+            for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
+                let it = a.near.clamped(n as usize)
+                let j = it.slot as usize
                 continue if j == i
-                let other = a.creatures.clamped(j)
-                let way = way_to(me.pos, other.pos)
+                let way = way_to(me.pos, it.pos)
                 let far = way.length
-                if touch > 0.0 && far < FARTHEST {
-                    let its = a.traits.clamped(j)
-                    if its.swims() {
-                        let act = a.acts.clamped(j)
-                        let size = scale_of(other, its)
-                        let push = its.push_right * act.right + its.push_left * act.left
-                        let fast = (push.length / its.drag.x * size).min(FASTEST)
-                        let wake = fast * its.reach * size / far.max(1.0) * touch
-                        if (wake > strongest || wake == strongest && j as u32 + 1 < felt) && !related(me, i, other, j) {
-                            strongest = wake
-                            felt = j as u32 + 1
-                            felt_way = turned(way / far.max(0.001), -me.heading)
-                        }
+                if it.wake > 0.0 && touch > 0.0 && far < FARTHEST {
+                    let wake = it.wake / far.max(1.0) * touch
+                    if (wake > strongest || wake == strongest && it.slot + 1 < felt)
+                        && !related(me, i, a.creatures.clamped(j), j) {
+                        strongest = wake
+                        felt = it.slot + 1
+                        felt_way = turned(way / far.max(0.001), -me.heading)
                     }
                 }
                 if far < nearest || far == nearest && j as u32 + 1 < seen {
                     let ahead = turned(way / far.max(0.001), -me.heading)
-                    if !related(me, i, other, j) && faces(&a.parts, i, ahead, edge) {
+                    if !related(me, i, a.creatures.clamped(j), j) && faces(&a.parts, i, ahead, edge) {
                         nearest = far
                         seen = j as u32 + 1
                         seen_way = ahead
@@ -462,7 +478,13 @@ impl Life {
             genomes: gpu.buffer(SLOTS)
             traits: gpu.buffer(SLOTS)
             parts: gpu.buffer(SLOTS * SEGMENTS)
-            where_: Whereabouts { first: gpu.atomics(SQUARES * SQUARES), after: gpu.atomics(SLOTS) }
+            where_: Whereabouts {
+                tally: gpu.atomics(SQUARES * SQUARES)
+                rows: gpu.buffer(SQUARES)
+                order: gpu.atomics(SLOTS)
+                starts: gpu.buffer(SQUARES * SQUARES + 1)
+                near: gpu.buffer(SLOTS)
+            }
             acts: gpu.buffer(SLOTS)
             next_acts: gpu.buffer(SLOTS)
             claims: gpu.atomics(SLOTS)
@@ -513,14 +535,44 @@ impl Life {
 
     /// Puts everyone in the square they're in.
     mod fn find(&mut self, gpu: &mut wgpu::Gpu) {
-        let (first, after, creatures) = (.where_.first, .where_.after, .creatures)
-        gpu.clear(&mut .where_.first)
+        let (creatures, traits, acts) = (.creatures, .traits, .acts)
+        let (tally, order) = (.where_.tally, .where_.order)
+        gpu.clear(&mut .where_.tally)
         gpu.each(SLOTS, (i) => {
             let c = creatures.clamped(i)
-            if c.matter > 0 {
-                let at = square(c.pos, 0, 0)
-                if at < first.len && i < after.len { after.set(i, first.exchange(at, i as u32 + 1)) }
+            let at = square(c.pos, 0, 0)
+            if c.matter > 0 && at < tally.len { tally.add(at, 1) }
+        })
+        // How many are in the squares before each: those in the rows above it, and those before it in its own.
+        let many = .where_.tally.plain()
+        gpu.fill(&mut .where_.rows, (y) => {
+            let mut sum: u32 = 0
+            for x in 0..SQUARES { sum += many.clamped(y * SQUARES + x) }
+            sum
+        })
+        let rows = .where_.rows
+        gpu.fill(&mut .where_.starts, (s) => {
+            let mut sum: u32 = 0
+            for y in 0..(s / SQUARES) { sum += rows.clamped(y) }
+            for x in 0..(s % SQUARES) { sum += many.clamped(s / SQUARES * SQUARES + x) }
+            sum
+        })
+        let starts = .where_.starts
+        gpu.clear(&mut .where_.tally)
+        gpu.each(SLOTS, (i) => {
+            let c = creatures.clamped(i)
+            let at = square(c.pos, 0, 0)
+            if c.matter > 0 && at < tally.len {
+                let to = (starts.clamped(at) + tally.add(at, 1)) as usize
+                if to < order.len { order.set(to, i as u32) }
             }
+        })
+        let order = .where_.order.plain()
+        gpu.fill(&mut .where_.near, (n) => {
+            if n as u32 >= starts.clamped(SQUARES * SQUARES) { return Near { pos: vec2(0.0), slot: 0, wake: 0.0 } }
+            let slot = order.clamped(n)
+            let c = creatures.clamped(slot as usize)
+            Near { pos: c.pos, slot, wake: wake_of(c, traits.clamped(slot as usize), acts.clamped(slot as usize)) }
         })
     }
 
@@ -528,9 +580,8 @@ impl Life {
         creatures: .creatures
         traits: .traits
         parts: .parts
-        acts: .acts
-        first: .where_.first.plain()
-        after: .where_.after.plain()
+        starts: .where_.starts
+        near: .where_.near
         claimed: .claims.plain()
         nutrient: .water.nutrient.plain()
         detritus: .water.detritus.plain()
