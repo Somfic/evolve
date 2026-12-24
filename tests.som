@@ -67,6 +67,14 @@ fn mutants_are_whole() {
             assert(i == 0 || i >= count || (part.parent as usize) < i, "each grows from an earlier one")
         }
         assert(genome.grown().traits(genome.brain()).area > 0.0, "and it has a size")
+        for from in 0..SENSES {
+            for to in 0..DECISIONS {
+                assert(
+                    genome.has(EYE) || !by_eye(from) || genome.wires[deciding(from, to)] == 0.0
+                    "no eye, no nerve from it"
+                )
+            }
+        }
     }
 }
 
@@ -115,12 +123,57 @@ fn cell_with(parts: &[Segment]) -> Genome {
 fn a_mirrored_pair_swims_straight_and_one_alone_turns() {
     let fin = Segment { kind: MUSCLE, parent: 0, angle: 2.5, length: 1.0, width: 0.5, mirror: 1 }
     let pair = cell_with(&[fin]).grown().traits(0.0)
-    let forward = pair.push_left + pair.push_right
+    let forward = pair.push_right + pair.push_left
     assert(forward.x > 0.1 && forward.y.abs() < 0.0001, "both push it on")
-    assert((pair.turn_left + pair.turn_right).abs() < 0.0001, "and not round")
-    assert(pair.turn_left.abs() > 0.01, "but it can steer with one")
+    assert((pair.turn_right + pair.turn_left).abs() < 0.0001, "and not round")
+    assert(pair.turn_right.abs() > 0.01, "but it can steer with one")
     let alone = cell_with(&[Segment { mirror: 0, ..fin }]).grown().traits(0.0)
-    assert((alone.turn_left + alone.turn_right).abs() > 0.01, "one alone turns it")
+    assert((alone.turn_right + alone.turn_left).abs() > 0.01, "one alone turns it")
+    let tail = cell_with(&[Segment { mirror: 0, angle: f32::PI, ..fin }]).grown().traits(0.0)
+    assert((tail.turn_right + tail.turn_left).abs() < 0.001, "a tail pushes it straight on")
+    assert(tail.turn_right > 0.01 && tail.turn_left < -0.01, "and steers by working on one side, as a pair does")
+    assert(pair.turn_right > 0.0 && pair.turn_left < 0.0, "to the same side")
+}
+
+@test
+fn eyes_tell_near_from_far_and_a_spot_tells_less() {
+    assert(clarity(0.0) == 0.0, "none sees nothing")
+    let (spot, big) = (clarity(0.16), clarity(4.0))
+    assert(spot > 0.0 && spot < 0.2, "a spot tells little of what it sees")
+    assert(big > 0.75 && big < 1.0, "a big eye most of it")
+}
+
+@test
+fn a_blind_world_is_another_world() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut a = Life::new(&mut gpu, 3)
+    let mut b = Life::new(&mut gpu, 3, Rules { sight: false })
+    // Each starts with a swimmer that turns to what it sees, so that it matters from the first tick.
+    let eye = Segment { kind: EYE, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
+    let fin = Segment { kind: MUSCLE, parent: 0, angle: 2.5, length: 1.0, width: 0.5, mirror: 1 }
+    let mut seer = cell_with(&[eye, fin])
+    seer.wires[deciding(9, 0)] = 2.0
+    let seers = gpu.upload(&[seer])
+    for life in [&mut a, &mut b] {
+        gpu.fill(&mut life.genomes, (_i) => seers.clamped(0))
+        gpu.fill(&mut life.traits, (_i) => {
+            let genome = seers.clamped(0)
+            genome.grown().traits(genome.brain())
+        })
+        gpu.fill(&mut life.parts, (i) => {
+            let shape = seers.clamped(0).grown()
+            shape.parts[i % SEGMENTS]
+        })
+        run(life, &mut gpu, 50)
+    }
+    let mut room: gpu::Buffer<Perceived> = gpu.buffer(1)
+    let mut slot: u32 = 0
+    while slot < 64 && a.perceived(&mut gpu, &mut room, slot).range == 0.0 { slot += 1 }
+    assert(a.perceived(&mut gpu, &mut room, slot).range > 0.0, "one sees")
+    assert(b.perceived(&mut gpu, &mut room, slot).range == 0.0, "but not in the blind world")
+    let (one, other) = (a.census(&mut gpu), b.census(&mut gpu))
+    assert(one.eyes > 0 && one.all_matter() == ALL_MATTER && other.all_matter() == ALL_MATTER, "all matter is there")
+    assert(one.energy != other.energy, "seeing changed what they did")
 }
 
 @test

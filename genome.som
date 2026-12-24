@@ -29,6 +29,8 @@ pub @const WIRES: usize = 112
 @const CHANGE_CHANCE: f32 = 0.12
 /// How often a part that changes kind becomes one of any kind, rather than of one the body has.
 @const INVENTION: f32 = 0.04
+/// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
+@const BUDS: u32 = 16
 @const REWIRE_CHANCE: f32 = 0.35
 @const SMALLEST: f32 = 0.4
 @const LARGEST: f32 = 4.0
@@ -61,6 +63,9 @@ pub fn deciding(from: usize, to: usize) -> usize = 64 + from * DECISIONS + to
 /// The wire to memory `to` from sense or, after the senses, memory `from`.
 pub fn remembering(from: usize, to: usize) -> usize = from * MEMORY + to
 
+/// Whether sense `from` takes an eye: which way it's lighter, and all about what's seen.
+pub fn by_eye(from: usize) -> bool = from == 5 || from == 6 || from >= 8 && from < SENSES
+
 impl Genome {
     /// The common ancestor of everything: one small cell that lives on the soup. Its brain only says "go on": a muscle,
     /// once there's one, pushes, and a mouth bites.
@@ -81,6 +86,12 @@ impl Genome {
             if .segments[i].kind != EMPTY { n = n + 1 }
         }
         n
+    }
+
+    /// Whether any segment is of `kind`.
+    pub fn has(&self, kind: u32) -> bool {
+        for i in 0..SEGMENTS { if .segments[i].kind == kind { return true } }
+        false
     }
 
     /// How much brain there is to keep alive: all its wires' strengths together.
@@ -106,6 +117,21 @@ impl Genome {
                 if at < WIRES {
                     child.wires[at] = if cut { 0.0 } else { (child.wires[at] + by).clamp(-STRONGEST, STRONGEST) }
                 }
+            }
+        }
+        if !child.has(EYE) {
+            // Nerves from an eye that isn't there wither. Kept, they'd drift, and a first eye would set them all off at once.
+            for i in 0..WIRES {
+                let from = if i < 64 { i / MEMORY } else { (i - 64) / DECISIONS }
+                if by_eye(from) { child.wires[i] = 0.0 }
+            }
+        } else if !.has(EYE) {
+            // A first eye is wired to the muscles of one side, and tells them on which side it's lighter or something is. It's
+            // chance whether that turns the body toward it or away.
+            let from: usize = if random.chance(0.5) { 6 } else { 9 }
+            let nerve = deciding(from, random.below(2) as usize)
+            if nerve < WIRES {
+                child.wires[nerve] = (random.next() - 0.5) * 3.0
             }
         }
         child
@@ -144,6 +170,11 @@ impl Genome {
                 part.parent = at as u32
                 part.angle = (a - 0.5) * 2.0 * f32::PI
                 part.mirror = if b < 0.3 { 1 } else { 0 }
+                if (pick >> 12) % 100 < BUDS {
+                    part.kind = LEAF + (pick >> 20) % KINDS
+                    part.length = SMALLEST
+                    part.width = SMALLEST
+                }
                 child.segments[count] = part
             }
         } else if count > 1 {

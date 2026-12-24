@@ -1,7 +1,7 @@
 @draft file
 //! The family tree as a picture: a row for each group of a rank, as thick as it was numerous at each time, branching off the
-//! one it came from. Those alive have a name beside them; between them, each that died out is a thin line, which says who it
-//! was when it's pointed at.
+//! one it came from. Those alive have a name beside them; between them, each that died out but has living descendants is a thin
+//! line, which says who it was when it's pointed at. Those that died out for good aren't in it.
 use som::gpu
 use som::mem
 use cui
@@ -31,7 +31,7 @@ struct Branch {
     counted: f32
 }
 
-/// The line down from the row a group came from to its own.
+/// The line up or down from the row a group came from to its own.
 @Copy
 struct Line {
     colour: Vec3
@@ -95,30 +95,44 @@ impl TreeView {
     /// Scrolls by `wheel` notches.
     pub fn turn(&mut self, wheel: f32) { .scroll -= wheel * 60.0 }
 
-    /// Gives every group of the rank a row, below the one it came from: those that split off last first, so that no branch
-    /// crosses another. Past `ROWS` of them, the least of those that are gone are left out.
+    /// Gives every living group of the rank, and all those it descends from, a row. Those that split off a group are on both sides
+    /// of it, the last nearest, so that no branch crosses another, and each goes where there's least yet: the first of all
+    /// is about in the middle. Past `ROWS` of them, the least of those that are gone are left out.
     fn arrange(&mut self, gpu: &mut wgpu::Gpu, tree: &Taxonomy) {
         let rank = .rank as usize
         let groups = tree.groups.as_slice()
         let mut found: List<u32> = List::empty()
-        for group, g in groups { if group.rank == rank { found.push(g as u32) } }
+        let mut there: List<bool> = List::with_capacity(groups.len)
+        for _ in groups { there.push(false) }
+        for group, g in groups {
+            continue if group.rank != rank || group.alive == 0
+            // Back along those it came from, as far as another has already been.
+            let mut from: u32? = g as u32
+            for _ in 0..(groups.len) {
+                let f = from else break
+                break if there[f as usize]
+                there[f as usize] = true
+                found.push(f)
+                from = tree.came_from(f)
+            }
+        }
         if found.len > ROWS {
             found.sort(
                 g => if groups[*g as usize].alive > 0 { 0 as u32 } else { 4294967295 - groups[*g as usize].most }
             )
-            while found.len > ROWS { found.pop() }
+            while found.len > ROWS {
+                let left_out = found.pop() else break
+                there[left_out as usize] = false
+            }
         }
         found.sort(g => groups[*g as usize].began)
-        let mut there: List<bool> = List::with_capacity(groups.len)
         // For each group, the last that split off it, and the one that did before that, and 1.
         let mut last: List<u32> = List::with_capacity(groups.len)
         let mut before: List<u32> = List::with_capacity(groups.len)
         for _ in groups {
-            there.push(false)
             last.push(0)
             before.push(0)
         }
-        for g in found.as_slice() { there[g as usize] = true }
         let mut roots: List<u32> = List::empty()
         for g in found.as_slice() {
             // From the nearest that has a row.
@@ -133,28 +147,80 @@ impl TreeView {
                 last[from as usize] = g + 1
             } else { roots.push(g) }
         }
-        .shown.clear()
-        .off.clear()
-        // Rows still to be placed, each with the row it came from, and 1.
-        let mut waiting: List<(u32, u32)> = List::empty()
-        for g in roots.as_slice() { waiting.push((g, 0)) }
+        // Everyone after the one they came from.
+        let mut order: List<u32> = List::empty()
+        let mut waiting: List<u32> = List::empty()
+        for g in roots.as_slice() { waiting.push(g) }
         while waiting.len > 0 {
-            let next = waiting.pop() else break
-            let (g, off) = (next[0], next[1])
-            .shown.push(g)
-            .off.push(off)
-            let row = .shown.len as u32
-            // Those that split off first are placed last.
-            let mut its: List<u32> = List::empty()
+            let g = waiting.pop() else break
+            order.push(g)
             let mut child = last[g as usize]
             while child != 0 {
-                its.push(child - 1)
+                waiting.push(child - 1)
                 child = before[(child - 1) as usize]
             }
-            while its.len > 0 {
-                let one = its.pop() else break
-                waiting.push((one, row))
+        }
+        // How high each is with all that came from it, in points.
+        let mut highs: List<u32> = List::with_capacity(groups.len)
+        // Where the room for each and all that came from it starts, the row it came from, and its own, each and 1.
+        let mut tops: List<u32> = List::with_capacity(groups.len)
+        let mut parents: List<u32> = List::with_capacity(groups.len)
+        let mut row_of: List<u32> = List::with_capacity(groups.len)
+        for group in groups {
+            highs.push(if group.alive > 0 { ROW as u32 } else { THIN as u32 })
+            tops.push(0)
+            parents.push(0)
+            row_of.push(0)
+        }
+        for k in 0..(order.len) {
+            let g = order[order.len - 1 - k]
+            let mut child = last[g as usize]
+            while child != 0 {
+                highs[g as usize] += highs[(child - 1) as usize]
+                child = before[(child - 1) as usize]
             }
+        }
+        let mut start: u32 = 0
+        for g in roots.as_slice() {
+            tops[g as usize] = start
+            start += highs[g as usize]
+        }
+        let mut placed: List<(u32, u32)> = List::empty()
+        for g in order.as_slice() {
+            let own = if groups[g as usize].alive > 0 { ROW as u32 } else { THIN as u32 }
+            // From the last to split off to the first, each on the side with the least.
+            let mut above: u32 = 0
+            let mut below: u32 = 0
+            let mut goes_above: List<(u32, u32)> = List::empty()
+            let mut goes_below: List<(u32, u32)> = List::empty()
+            let mut child = last[g as usize]
+            while child != 0 {
+                let c = child - 1
+                parents[c as usize] = g + 1
+                if above <= below {
+                    above += highs[c as usize]
+                    goes_above.push((c, above))
+                } else {
+                    goes_below.push((c, below))
+                    below += highs[c as usize]
+                }
+                child = before[c as usize]
+            }
+            let top = tops[g as usize] + above
+            for its in goes_above.as_slice() { tops[its[0] as usize] = top - its[1] }
+            for its in goes_below.as_slice() { tops[its[0] as usize] = top + own + its[1] }
+            placed.push((top, g))
+        }
+        placed.sort(p => p[0])
+        .shown.clear()
+        .off.clear()
+        for p, i in placed.as_slice() {
+            .shown.push(p[1])
+            row_of[p[1] as usize] = i as u32 + 1
+        }
+        for g in .shown.as_slice() {
+            let parent = parents[g as usize]
+            .off.push(if parent == 0 { 0 } else { row_of[(parent - 1) as usize] })
         }
 
         let now = tree.tick.max(1) as f32
@@ -199,9 +265,18 @@ impl TreeView {
         let room = TreeView::room(wide, tall)
         .sight = vec2(room.x - NAMES, room.y)
         if .of[0] != tree.tick || .of[1] != .rank {
-            if .of[1] != .rank { .scroll = 0.0 }
+            let turned_to = .of[1] != .rank
             .of = (tree.tick, .rank)
             .arrange(gpu, tree)
+            // It opens on the first of all.
+            if turned_to {
+                for off, row in .off.as_slice() {
+                    if off == 0 {
+                        .scroll = .rows[row].top + .rows[row].high * 0.5 - .sight.y * 0.5
+                        break
+                    }
+                }
+            }
         }
         .scroll = .scroll.clamp(0.0, (.all - .sight.y).max(0.0))
         let (scroll, sight, count) = (.scroll, .sight, .rows.len)
@@ -209,12 +284,8 @@ impl TreeView {
         for off, row in .off.as_slice() {
             continue if off == 0 || lines.len >= LINES
             let (from, to) = (.rows[(off - 1) as usize], .rows[row])
-            let line = Line {
-                colour: to.colour
-                x: to.began * sight.x
-                top: from.top + from.high * 0.5
-                bottom: to.top + to.high * 0.5
-            }
+            let (one, other) = (from.top + from.high * 0.5, to.top + to.high * 0.5)
+            let line = Line { colour: to.colour, x: to.began * sight.x, top: one.min(other), bottom: one.max(other) }
             if line.bottom >= scroll && line.top <= scroll + sight.y { lines.push(line) }
         }
         let drawn = lines.len
@@ -278,7 +349,7 @@ impl TreeView {
             "Family tree"
             20.0
             PLAIN
-            "Time runs left to right, from the first cell to now. A row is as thick as the group was numerous, and starts where it split off. Thin lines died out. Click a living one to go to it."
+            "Time runs left to right, from the first cell to now. A row is as thick as the group was numerous, and starts where it split off. Thin lines died out, but the living came from them. Click a living one to go to it."
         )
         let ranks: [cstr; 7] = ["Kingdoms", "Phyla", "Classes", "Orders", "Families", "Genera", "Species"]
         let picking: CuiSegmentedOpts = zeroed()

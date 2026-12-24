@@ -65,6 +65,8 @@ impl Portrait {
     }
 
     prop swims: bool = .traits.muscle > 0.0
+    /// Whether there's anything for its brain to decide.
+    pub prop thinks: bool = .traits.muscle > 0.0 || .traits.mouth > 0.0
 
     /// What to call it, by what it lives on.
     pub fn name(&self) -> string {
@@ -85,8 +87,12 @@ impl Portrait {
         } else if diet.z > 0.75 { "It lives by biting pieces out of other creatures." } else {
             "It lives on more than one kind of food."
         }
-        let way = if !.swims { "It has no muscles, so it goes where the current takes it." } else if .traits.eye > 0.0 {
-            "It swims, and has eyes that can tell its brain what is near."
+        let way = if !.swims {
+            "It has no muscles, so it goes where the current takes it."
+        } else if .traits.eye >= SPOT {
+            "It swims, and has eyes that can tell its brain what is near, and which way it's lighter."
+        } else if .traits.eye > 0.0 {
+            "It swims, and has an eyespot: enough to tell which way it's lighter, and that something is near."
         } else { "It swims, but blind: it has no eyes." }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
         "{food} {way}{guard}"
@@ -114,7 +120,7 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     3 => ("Mouth", "Bites what it touches")
     4 => ("Armour", "Makes it harder to bite")
     5 => ("Muscle", "Pushes it through the water")
-    _ => ("Eye", "Sees what is in front of it")
+    _ => ("Eye", "Senses light and what is near")
 }
 
 /// One of each kind of part, by itself, and a picture of each: the legend's.
@@ -296,6 +302,9 @@ pub struct Panels {
     /// Its slot.
     pub slot: u32
     pub followed: Portrait?
+    /// What it perceives, and the creature it sees, if it does.
+    pub perceived: Perceived
+    pub noticed: Portrait
     /// What was last done, like saving the world.
     pub note: string
 }
@@ -471,6 +480,10 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     say(ctx, "Right now", 13.0, FAINT)
     say(ctx, p.doing(), 15.0, PLAIN, true)
     cui_separator(ctx)
+    if p.thinks {
+        senses(ctx, tree, shown)
+        cui_separator(ctx)
+    }
     let diet = p.diet()
     say(ctx, "What it lives on", 13.0, FAINT)
     bar(ctx, "Light", diet.x, colour_of(LEAF))
@@ -489,6 +502,72 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     say(ctx, "{tick - p.creature.born} ticks old, {p.creature.generation} generations from the first cell", 12.0, FAINT)
     cui_box_end(ctx)
     (at, export)
+}
+
+/// What it senses now.
+fn senses(ctx: Ctx, tree: &Taxonomy, shown: &Panels) {
+    let p = &shown.perceived
+    let v = p.senses.values
+    titled(
+        ctx
+        "What it senses"
+        13.0
+        FAINT
+        "All its brain is told. In the sea, the lit part is what its eyes cover, orange dots are where it tastes for dead matter, a yellow dot is where it is lighter, and an orange line and ring show what it sees."
+    )
+    bar(ctx, "Brightness", v[2], vec3(1.0, 0.9, 0.3))
+    bar(ctx, "Dead matter", v[3], NOTICED)
+    sided(ctx, "More of it", v[4], "left", "right", NOTICED)
+    if v[7] > 0.0 { bar(ctx, "Pain", v[7], vec3(0.95, 0.25, 0.25)) }
+    if p.range <= 0.0 {
+        say(ctx, "No eyes, so nothing of what is round it", 12.0, FAINT)
+        return
+    }
+    sided(ctx, "Lighter", v[5], "behind", "ahead", vec3(1.0, 0.9, 0.3))
+    sided(ctx, "Lighter", v[6], "left", "right", vec3(1.0, 0.9, 0.3))
+    if p.seen == 0 {
+        say(ctx, "Sees nobody near", 13.0, PLAIN)
+        return
+    }
+    let g = tree.species_of(&shown.noticed.creature, p.seen - 1, shown.tick)
+    say(ctx, "Sees a {small(tree.groups.as_slice()[g as usize].name)}", 13.0, PLAIN, true)
+    bar(ctx, "How near", v[8], NOTICED)
+    sided(ctx, "Where", v[9], "left", "right", NOTICED)
+    sided(ctx, "Looks", v[10], "fleshy", "leafy", colour_of(LEAF))
+    sided(ctx, "Its size", v[11], "smaller", "bigger", vec3(0.45, 0.70, 0.95))
+}
+
+/// A name, and a bar from the middle to either side, as far as `value`, -1 to 1, with what that side is called.
+fn sided(ctx: Ctx, name: string, value: f32, less: string, more: string, colour: Vec3) {
+    let value = value.clamp(-1.0, 1.0)
+    row(ctx, 10.0)
+    let mut label: CuiBox = zeroed()
+    label.width = fixed(92.0)
+    cui_box_begin(ctx, &label)
+    say(ctx, name, 13.0, PLAIN)
+    cui_box_end(ctx)
+    let mut track: CuiBox = zeroed()
+    track.width = fixed(130.0)
+    track.height = fixed(8.0)
+    track.radius = 4.0
+    track.bg = painted(1.0, 1.0, 1.0, 0.12)
+    track.dir = CuiDir::Row
+    cui_box_begin(ctx, &track)
+    let long = (65.0 * value.abs()).max(2.0)
+    let mut before: CuiBox = zeroed()
+    before.width = fixed(if value < 0.0 { 65.0 - long } else { 65.0 })
+    before.height = fixed(8.0)
+    cui_box_begin(ctx, &before)
+    cui_box_end(ctx)
+    let mut fill: CuiBox = zeroed()
+    fill.width = fixed(long)
+    fill.height = fixed(8.0)
+    fill.bg = painted(colour.x, colour.y, colour.z, 1.0)
+    cui_box_begin(ctx, &fill)
+    cui_box_end(ctx)
+    cui_box_end(ctx)
+    say(ctx, if value.abs() < 0.03 { "even" } else if value < 0.0 { less } else { more }, 13.0, FAINT)
+    cui_box_end(ctx)
 }
 
 /// The groups it's in, and which it came from.

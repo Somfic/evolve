@@ -20,6 +20,12 @@ pub struct Seen {
     pub behind: f32
     /// The creature being followed, and 1; 0 for none.
     pub followed: u32
+    /// Where it is and faces, and what it perceives.
+    pub from: Vec2
+    pub heading: f32
+    pub perceived: Perceived
+    /// Seconds, for what moves while the world stands still.
+    pub time: f32
 }
 
 impl Seen {
@@ -35,6 +41,10 @@ impl Seen {
         tick: life.tick
         behind
         followed
+        from: vec2(0.0)
+        heading: 0.0
+        perceived: UNAWARE
+        time: 0.0
     }
 }
 
@@ -56,6 +66,79 @@ fn amount(what: &gpu::Buffer<u32>, pos: Vec2) -> f32 {
     sum
 }
 
+/// The colour of what the followed creature sees, here and in its panel.
+pub @const NOTICED: Vec3 = vec3(1.0, 0.55, 0.15)
+
+/// What's added to the water at `pos` to show what the followed creature perceives there: what it can see is lit, as far
+/// round as its eyes go; the two places it tastes are dots, bright where there's food; and one yellow dot is on the side it
+/// sees is lighter.
+fn aware(seen: &Seen, pos: Vec2, pixel: f32) -> Vec3 {
+    let p = seen.perceived
+    let way = turned(way_to(seen.from, pos), -seen.heading)
+    let far = way.length
+    let mut glow = vec3(0.0)
+    if far > p.range + FEELS + 8.0 { return glow }
+    if far < p.range && faces(&seen.parts, (seen.followed - 1) as usize, way / far.max(0.001), p.edge) {
+        let rim = 1.0 - (p.range - far).smoothstep(pixel, pixel * 2.5)
+        glow = vec3(0.09, 0.10, 0.07) * (1.0 - 0.5 * far / p.range) + vec3(0.22, 0.22, 0.14) * rim
+    }
+    // Food here is the two sides' mean, and the side with more is told eight times over.
+    let more = p.senses.values[4] / 16.0
+    let size = (pixel * 4.0).max(0.25)
+    for turn in 0..2 {
+        let side = if turn == 0 { 1.0 } else { -1.0 }
+        let dot = 1.0 - ((way - vec2(0.0, FEELS * side)).length).smoothstep(size - pixel, size + pixel)
+        let food = (p.senses.values[3] + more * side).clamp(0.0, 1.0)
+        glow = glow + vec3(0.95, 0.55, 0.20) * dot * (0.15 + 0.85 * food)
+    }
+    let lighter = vec2(p.senses.values[5], p.senses.values[6])
+    if lighter.length > 0.02 {
+        let at = lighter.normalized * (p.range + size * 2.0)
+        let dot = 1.0 - ((way - at).length).smoothstep(size * 1.4 - pixel, size * 1.4 + pixel)
+        glow = glow + vec3(1.0, 0.9, 0.3) * dot * (0.3 + 0.7 * lighter.length.min(1.0))
+    }
+    glow
+}
+
+/// How much of the line of sight is at `pos`, 0 to 1: dashes from the followed creature's eye to the ring round what it
+/// sees, going there, and an arrowhead.
+fn gaze(seen: &Seen, pos: Vec2, pixel: f32) -> f32 {
+    if seen.followed == 0 || seen.perceived.seen == 0 { return 0.0 }
+    let (i, j) = ((seen.followed - 1) as usize, (seen.perceived.seen - 1) as usize)
+    let (me, other) = (seen.creatures.clamped(i), seen.creatures.clamped(j))
+    let (mine, its) = (seen.traits.clamped(i), seen.traits.clamped(j))
+    let mut eye = vec2(0.0)
+    for k in 0..SEGMENTS {
+        let part = seen.parts.clamped(i * SEGMENTS + k)
+        break if part.kind == EMPTY
+        if part.kind == EYE {
+            eye = turned(part.to * scale_of(me, mine), seen.heading)
+            break
+        }
+    }
+    let way = way_to(seen.from, other.pos - other.moved * seen.behind) - eye
+    let far = way.length.max(0.001)
+    let ahead = way / far
+    let to = far - its.reach * scale_of(other, its) - 0.3
+    // Right against it there's no room for a line, and the ring says it.
+    if to < pixel * 6.0 { return 0.0 }
+    let head = (pixel * 14.0).min(to * 0.6)
+    let at = way_to(seen.from, pos) - eye
+    let along = at.dot(ahead)
+    let across = (at.x * ahead.y - at.y * ahead.x).abs()
+    let mut much = 0.0
+    if along > 0.0 && along < to - head {
+        let dash = along / (pixel * 14.0) - seen.time * 2.0
+        let on = if dash - dash.floor() < 0.6 { 1.0 } else { 0.35 }
+        much = on * (1.0 - across.smoothstep(pixel * 1.0, pixel * 2.0))
+    }
+    if along >= to - head && along < to {
+        let wide = (to - along) * 0.55
+        much = 1.0 - across.smoothstep(wide - pixel * 0.5, wide + pixel * 0.5)
+    }
+    much
+}
+
 /// The colour at `at` in the sea, a pixel being `pixel` wide there.
 pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
     let pos = wrapped(at)
@@ -64,6 +147,7 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
         + vec3(0.02, 0.09, 0.13) * light
         + vec3(0.12, 0.07, 0.03) * amount(&seen.detritus, pos)
         + vec3(0.0, 0.03, 0.06) * amount(&seen.nutrient, pos)
+    if seen.followed != 0 { colour = colour + aware(seen, pos, pixel) }
     for dy in 0..3 {
         for dx in 0..3 {
             let mut next = seen.first.clamped(square(pos, dx - 1, dy - 1))
@@ -84,10 +168,14 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
                     let ring = (way.length - reach - 0.3).abs()
                     colour = colour.mix(vec3(1.0, 1.0, 0.7), 0.5 * (1.0 - ring.smoothstep(pixel * 0.5, pixel * 1.5)))
                 }
+                if seen.followed != 0 && seen.perceived.seen == i as u32 + 1 {
+                    let ring = (way.length - reach - 0.3).abs()
+                    colour = colour.mix(NOTICED, 0.9 * (1.0 - ring.smoothstep(pixel * 1.0, pixel * 2.2)))
+                }
             }
         }
     }
-    colour
+    colour.mix(NOTICED, 0.9 * gaze(seen, pos, pixel))
 }
 
 /// Saves the part of the sea `across` wide round `middle`.
@@ -183,6 +271,8 @@ pub fn watch() {
     let mut one: gpu::Buffer<Portrait> = gpu.buffer(1)
     let mut followed: u32? = none
     let mut last = NO_PORTRAIT
+    let mut sensing: gpu::Buffer<Perceived> = gpu.buffer(1)
+    let mut noticed = NO_PORTRAIT
     let mut held = false
     // The panels as they last were, and whether the button went down on one.
     let mut answer = Answer::none_yet()
@@ -252,7 +342,17 @@ pub fn watch() {
         }
         let (middle, pixel) = (camera.middle, camera.pixel(size))
         let ring = if followed { followed + 1 } else { 0 }
-        let seen = Seen::of(&life, behind, ring)
+        let mut seen = Seen::of(&life, behind, ring)
+        // Only what has a brain to tell has senses.
+        if followed && last.thinks {
+            seen.from = middle
+            seen.time = (window.time() % 1000.0) as f32
+            seen.heading = last.creature.heading - last.creature.spun * behind
+            seen.perceived = life.perceived(&mut gpu, &mut sensing, followed)
+            if seen.perceived.seen != 0 {
+                noticed = Portrait::of(&mut gpu, &life, &mut one, seen.perceived.seen - 1)
+            }
+        }
         gpu.fullscreen((frag) => look(&seen, middle + frag.from_middle * pixel, pixel) as Color)
 
         // Counting waits for the GPU, so only now and then.
@@ -272,6 +372,8 @@ pub fn watch() {
             legend
             slot: if followed { followed } else { 0 }
             followed: if followed { last } else { none }
+            perceived: seen.perceived
+            noticed
             note: "{note}"
         }
         ui.begin(&window)

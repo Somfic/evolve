@@ -10,6 +10,8 @@ pub @const REACH: f32 = 8.0
 @const BRAIN_UPKEEP: f32 = 0.05
 /// How hard a unit of muscle pushes.
 @const PUSH: f32 = 0.5
+/// How much of that goes sideways when a muscle in the middle of a body, a tail, works on one side only.
+@const BEND: f32 = 0.4
 
 /// A grown part, a line with a round thickness, as the body lies facing +x, its first segment in the middle.
 @Copy
@@ -40,7 +42,7 @@ pub struct Traits {
     /// How the water holds it back, going forward and sideways, and turning.
     pub drag: Vec2
     pub spin_drag: f32
-    /// How its left and right muscles push it, and turn it.
+    /// How its right and left muscles push it, and turn it.
     pub push_left: Vec2
     pub push_right: Vec2
     pub turn_left: f32
@@ -50,6 +52,12 @@ pub struct Traits {
 @const NO_PART: Part = Part { from: vec2(0.0, 0.0), to: vec2(0.0, 0.0), radius: 0.0, kind: 0 }
 /// A segment with no part: it, and what would grow from it, found no room.
 @const UNGROWN: usize = 99
+
+/// Eyes of less area than this are called eyespots, and look like it.
+pub @const SPOT: f32 = 0.6
+
+/// How clearly eyes of so much area see, 0 to 1: a spot only tells light from shadow, a big eye what it is that's there.
+pub fn clarity(eye: f32) -> f32 = eye / (eye + 1.0)
 
 pub fn toward(angle: f32) -> Vec2 = vec2(angle.cos(), angle.sin())
 
@@ -149,11 +157,17 @@ impl Shape {
                 // It beats against the water at its far end, which pushes the body the other way.
                 let push = way * (-area * PUSH)
                 let turn = middle.x * push.y - middle.y * push.x
-                let left = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }
-                t.push_left = t.push_left + push * left
-                t.turn_left += turn * left
-                t.push_right = t.push_right + push * (1.0 - left)
-                t.turn_right += turn * (1.0 - left)
+                let right = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }
+                t.push_right = t.push_right + push * right
+                t.turn_right += turn * right
+                t.push_left = t.push_left + push * (1.0 - right)
+                t.turn_left += turn * (1.0 - right)
+                // One in the middle bends to the side that works harder, which turns the body as a muscle on that side would.
+                if right == 0.5 {
+                    let bend = area * PUSH * BEND * p.to.x.abs()
+                    t.turn_right += bend
+                    t.turn_left -= bend
+                }
             }
         }
         t.leaf = areas[1]

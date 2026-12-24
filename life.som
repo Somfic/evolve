@@ -34,11 +34,13 @@ pub @const FOUNDERS: usize = 512
 /// The fastest anything goes, and turns, in a tick.
 @const FASTEST: f32 = 0.8
 @const FASTEST_TURN: f32 = 0.25
-/// How far an eye of a unit sees; one bigger by so much as the square root sees further, to `FARTHEST`.
+/// How far past its own body an eye of a unit sees; one bigger by so much as the square root sees further. `FARTHEST` is
+/// from its middle.
 @const SIGHT: f32 = 12.0
 @const FARTHEST: f32 = 16.0
-/// How much of what's round it an eye sees: the cosine of half its angle.
-@const EYE_EDGE: f32 = 0.4
+/// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
+@const SPOT_EDGE: f32 = -0.2
+@const EYE_EDGE: f32 = 0.5
 
 /// A creature. Which one it is, is its slot and the tick it was `born`, together.
 @Copy
@@ -224,6 +226,8 @@ pub struct Rules {
     pub mutation: bool = true
     /// Whether the sun shines.
     pub sun: bool = true
+    /// Whether eyes tell anything. They cost as much if not, so what evolves then is what eyes are without a use.
+    pub sight: bool = true
 }
 
 /// Leaf areas are added up in this part of a unit, as whole numbers.
@@ -307,43 +311,61 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u3
     Hold { target: best, mouth: biting }
 }
 
-/// Whether any of `i`'s eyes faces `way`, given as the body lies.
-fn faces(a: &Around, i: usize, way: Vec2) -> bool {
+/// Whether any of `i`'s eyes, which see as far round as `edge`, faces `way`, given as the body lies.
+pub fn faces(parts: &gpu::Buffer<Part>, i: usize, way: Vec2, edge: f32) -> bool {
     for k in 0..SEGMENTS {
-        let part = a.parts.clamped(i * SEGMENTS + k)
+        let part = parts.clamped(i * SEGMENTS + k)
         break if part.kind == EMPTY
         if part.kind == EYE {
             let looks = (part.to - part.from).normalized
-            if looks.dot(way) > EYE_EDGE { return true }
+            if looks.dot(way) > edge { return true }
         }
     }
     false
 }
 
-/// What `i` senses. The first are what any cell can tell; the last four need an eye with something in sight.
-fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32) -> Senses {
+/// What a creature perceives, and how: for its brain, and to be shown.
+@Copy
+pub struct Perceived {
+    pub senses: Senses
+    /// The creature it sees, and 1; 0 for none.
+    pub seen: u32
+    /// How far from its middle it sees, 0 with no eyes, and the cosine of how far round each eye does.
+    pub range: f32
+    pub edge: f32
+}
+
+/// How far to its right and left a creature tastes the water, and an eye compares the light.
+pub @const FEELS: f32 = 3.0
+
+/// What `i` senses. Any cell can tell how light it is, but which way it's lighter takes an eye, and so does knowing that
+/// something's near. What that is, the last two, is only as clear as the eye is big.
+fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, sight: bool) -> Perceived {
     let mut values = [0.0; 12]
-    let side = turned(vec2(0.0, 3.0), me.heading)
-    let front = toward(me.heading) * 3.0
-    let left = wrapped(me.pos + side)
-    let right = wrapped(me.pos - side)
-    let soup_left = (a.detritus.clamped(cell_of(left)) as f32 / 4000.0).min(1.0)
+    let side = turned(vec2(0.0, FEELS), me.heading)
+    let front = toward(me.heading) * FEELS
+    let right = wrapped(me.pos + side)
+    let left = wrapped(me.pos - side)
     let soup_right = (a.detritus.clamped(cell_of(right)) as f32 / 4000.0).min(1.0)
+    let soup_left = (a.detritus.clamped(cell_of(left)) as f32 / 4000.0).min(1.0)
     values[0] = 1.0
     values[1] = c_full(me, body)
     values[2] = light_at(me.pos, tick)
-    values[3] = (soup_left + soup_right) * 0.5
+    values[3] = (soup_right + soup_left) * 0.5
     // Which side has more: what lets the simplest thing steer.
-    values[4] = ((soup_left - soup_right) * 8.0).clamp(-1.0, 1.0)
+    values[4] = ((soup_right - soup_left) * 8.0).clamp(-1.0, 1.0)
+    values[7] = (me.hurt * 20.0).min(1.0)
+    if body.eye <= 0.0 || !sight { return Perceived { senses: Senses { values }, seen: 0, range: 0.0, edge: 1.0 } }
+
     values[5] = ((light_at(wrapped(me.pos + front), tick) - light_at(wrapped(me.pos - front), tick)) * 20.0).clamp(
         -1.0
         1.0
     )
-    values[6] = ((light_at(left, tick) - light_at(right, tick)) * 20.0).clamp(-1.0, 1.0)
-    values[7] = (me.hurt * 20.0).min(1.0)
-    if body.eye <= 0.0 { return Senses { values } }
-
-    let range = (SIGHT * (body.eye * grown(me, body)).sqrt()).min(FARTHEST)
+    values[6] = ((light_at(right, tick) - light_at(left, tick)) * 20.0).clamp(-1.0, 1.0)
+    let eye = body.eye * grown(me, body)
+    let clear = clarity(eye)
+    let edge = SPOT_EDGE.mix(EYE_EDGE, clear)
+    let range = (body.reach * scale_of(me, body) + SIGHT * eye.sqrt()).min(FARTHEST)
     let mut nearest = range
     let mut seen: u32 = 0
     let mut seen_way = vec2(0.0, 0.0)
@@ -359,7 +381,7 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32) -> Senses
                 let far = way.length
                 if far < nearest || far == nearest && j as u32 + 1 < seen {
                     let ahead = turned(way / far.max(0.001), -me.heading)
-                    if !related(me, i, other, j) && faces(a, i, ahead) {
+                    if !related(me, i, other, j) && faces(&a.parts, i, ahead, edge) {
                         nearest = far
                         seen = j as u32 + 1
                         seen_way = ahead
@@ -374,11 +396,13 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, tick: u32) -> Senses
         let its_size = a.creatures.clamped(j).matter as f32
         values[8] = 1.0 - nearest / range
         values[9] = seen_way.y
-        values[10] = its.leaf / its.area.max(0.01) * 2.0 - 1.0
-        values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0)
+        values[10] = (its.leaf / its.area.max(0.01) * 2.0 - 1.0) * clear
+        values[11] = ((its_size - me.matter as f32) / (its_size + me.matter as f32)).clamp(-1.0, 1.0) * clear
     }
-    Senses { values }
+    Perceived { senses: Senses { values }, seen, range, edge }
 }
+
+pub @const UNAWARE: Perceived = Perceived { senses: Senses { values: [0.0; 12] }, seen: 0, range: 0.0, edge: 1.0 }
 
 /// How full of energy it is, 0 to 1.
 fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * grown(c, body) * STORE).max(1.0)).min(1.0)
@@ -453,9 +477,33 @@ impl Life {
         })
     }
 
+    fn around(&self) -> Around = Around {
+        creatures: .creatures
+        traits: .traits
+        parts: .parts
+        first: .where_.first.plain()
+        after: .where_.after.plain()
+        claimed: .claims.plain()
+        nutrient: .water.nutrient.plain()
+        detritus: .water.detritus.plain()
+    }
+
+    /// What the creature in `slot` senses, which it acts on in the next tick. Waits for the GPU.
+    pub fn perceived(&self, gpu: &mut wgpu::Gpu, room: &mut gpu::Buffer<Perceived>, slot: u32) -> Perceived {
+        let (around, tick, sight) = (.around(), .tick, .rules.sight)
+        gpu.fill(room, (_i) => {
+            let i = slot as usize
+            sensed(&around, i, around.creatures.clamped(i), around.traits.clamped(i), tick, sight)
+        })
+        let mut read = [UNAWARE]
+        gpu.read(&*room, &mut read)
+        read[0]
+    }
+
     /// One tick, of everything.
     pub fn step(&mut self, gpu: &mut wgpu::Gpu) {
-        let (tick, seed, mutation, sun) = (.tick, .seed, .rules.mutation, .rules.sun)
+        let (tick, seed, mutation) = (.tick, .seed, .rules.mutation)
+        let (sun, sight) = (.rules.sun, .rules.sight)
         let (now, traits) = (.creatures, .traits)
         let (claims, leaf_asked) = (.claims, .leaf_asked)
         let (nutrient_asked, detritus_asked) = (.nutrient_asked, .detritus_asked)
@@ -488,16 +536,7 @@ impl Life {
         })
 
         // Everyone looks round, thinks, and bites what their mouths touch.
-        let around = Around {
-            creatures: .creatures
-            traits: .traits
-            parts: .parts
-            first: .where_.first.plain()
-            after: .where_.after.plain()
-            claimed: .claims.plain()
-            nutrient: .water.nutrient.plain()
-            detritus: .water.detritus.plain()
-        }
+        let around = .around()
         let (genomes, before) = (.genomes, .acts)
         gpu.fill(&mut .next_acts, (i) => {
             let c = around.creatures.clamped(i)
@@ -510,8 +549,8 @@ impl Life {
             // The slot's last creature's memory isn't its own.
             if c.born + 1 >= tick { memory = [0.0; 4] }
             let wires = genomes.clamped(i).wires
-            let thought = think(&wires, sensed(&around, i, c, body, tick), memory)
-            let mut act = Act { target: 0, bite: 0, left: thought.left, right: thought.right, memory: thought.memory }
+            let thought = think(&wires, sensed(&around, i, c, body, tick, sight).senses, memory)
+            let mut act = Act { target: 0, bite: 0, right: thought.right, left: thought.left, memory: thought.memory }
             if body.mouth > 0.0 && thought.bite > 0.0 {
                 let hold = touched(&around, i, c, body, tick, seed)
                 act.target = hold.target
@@ -645,8 +684,8 @@ impl Life {
             after.diet = c.diet * 0.995 + meals * 0.005
 
             // Pushed by its muscles against the water, which stops it as soon as they do.
-            let push = body.push_left * act.left + body.push_right * act.right
-            let turn = body.turn_left * act.left + body.turn_right * act.right
+            let push = body.push_right * act.right + body.push_left * act.left
+            let turn = body.turn_right * act.right + body.turn_left * act.left
             let swim = vec2(push.x / body.drag.x, push.y / body.drag.y) * size.sqrt()
             let fast = swim.length
             let swim = if fast > FASTEST { swim * (FASTEST / fast) } else { swim }

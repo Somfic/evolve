@@ -13,18 +13,18 @@ pub struct Act {
     /// How much it asks to bite off, matter.
     pub bite: u32
     /// How hard its muscles push, 0 to 1.
-    pub left: f32
     pub right: f32
+    pub left: f32
     pub memory: [f32; 4]
 }
 
-pub @const STILL: Act = Act { target: 0, bite: 0, left: 0.0, right: 0.0, memory: [0.0; 4] }
+pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 4] }
 
-/// A brain's decisions: how hard to push left and right, and whether to bite, and its new memory.
+/// A brain's decisions: how hard to push right and left, and whether to bite, and its new memory.
 @Copy
 pub struct Thought {
-    pub left: f32
     pub right: f32
+    pub left: f32
     pub bite: f32
     pub memory: [f32; 4]
 }
@@ -47,5 +47,5 @@ pub fn think(wires: &[f32; 112], senses: Senses, memory: [f32; 4]) -> Thought {
         for from in 0..16 { sum += told[from] * wires[64 + from * DECISIONS + to] }
         decided[to] = sum
     }
-    Thought { left: decided[0].clamp(0.0, 1.0), right: decided[1].clamp(0.0, 1.0), bite: decided[2], memory: kept }
+    Thought { right: decided[0].clamp(0.0, 1.0), left: decided[1].clamp(0.0, 1.0), bite: decided[2], memory: kept }
 }

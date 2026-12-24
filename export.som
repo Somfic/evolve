@@ -10,13 +10,13 @@ use wgpu
     "always"
     "energy"
     "light"
-    "food"
-    "food to its left"
+    "dead matter"
+    "dead matter to its right"
     "light ahead"
-    "light to its left"
+    "light to its right"
     "pain"
     "how near what it sees is"
-    "what it sees being to its left"
+    "what it sees being to its right"
     "how leafy what it sees is"
     "how big what it sees is"
     "memory 1"
@@ -24,7 +24,7 @@ use wgpu
     "memory 3"
     "memory 4"
 ]
-@const DECIDED: [string; 7] = ["push left", "push right", "bite", "memory 1", "memory 2", "memory 3", "memory 4"]
+@const DECIDED: [string; 7] = ["push right", "push left", "bite", "memory 1", "memory 2", "memory 3", "memory 4"]
 
 pub fn kind_name(kind: u32) -> string = "{KIND_NAMES[kind as usize]}"
 pub fn heard(from: usize) -> string = "{HEARD[from]}"
