@@ -315,6 +315,17 @@ fn a_body_lies_around_its_true_middle() {
 }
 
 @test
+fn a_mouth_opens_no_wider_than_it_is_deep() {
+    let gape = (length: f32, width: f32) => {
+        let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length, width, mirror: 0 }
+        cell_with(&[mouth]).grown().traits(0.0).gape
+    }
+    assert((gape(1.0, 1.0) - 0.5).abs() < 0.001, "as wide as it's deep: {gape(1.0, 1.0)}")
+    assert((gape(0.5, 4.0) - 0.25).abs() < 0.001, "a thin wide one: {gape(0.5, 4.0)}")
+    assert((gape(4.0, 1.0) - 0.5).abs() < 0.001, "a long narrow one: {gape(4.0, 1.0)}")
+}
+
+@test
 fn a_body_grows_as_a_whole() {
     let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
     let mut one = cell_with(

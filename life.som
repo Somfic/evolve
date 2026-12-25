@@ -734,7 +734,7 @@ fn pricked(
             let lips = wrapped(me.pos + turned(mouth.to * scale, me.heading))
             let inside = turned(way_to(other.pos, lips), -other.heading)
             let apart = from_line(inside, spike.from * its_scale, spike.to * its_scale) - spike.radius * its_scale
-            if apart < mouth.radius * scale + 0.15 + POINTS {
+            if apart < mouth.opens() * scale + 0.15 + POINTS {
                 area += (spike.to - spike.from).length * spike.radius * 2.0 * its_scale * its_scale
                 break
             }
@@ -782,7 +782,7 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, act: Act, rules: Ru
         break if mouth.kind == EMPTY
         continue if mouth.kind != MOUTH
         let lips = wrapped(me.pos + turned(mouth.to * scale, me.heading))
-        let gape = mouth.radius * scale + 0.15
+        let gape = mouth.opens() * scale + 0.15
         let span = span_at(&a.wide, a.stamp, lips)
         for dy in 0..(span * 2 + 1) {
             for dx in 0..(span * 2 + 1) {
@@ -858,14 +858,14 @@ fn swallower(
                 for k in 0..SEGMENTS {
                     let mouth = a.parts.clamped(j * SEGMENTS + k)
                     break if mouth.kind == EMPTY
-                    continue if mouth.kind != MOUTH || mouth.radius * scale * GULP < wide
+                    continue if mouth.kind != MOUTH || mouth.opens() * scale * GULP < wide
                     if rules.lunges && me.dead == 0 {
                         let hard = jaws(other, its, acts.clamped(j), mouth.to - mouth.from).min(1.0)
-                        continue if mouth.radius * scale * GULP * hard < wide
+                        continue if mouth.opens() * scale * GULP * hard < wide
                     }
                     let lips = wrapped(other.pos + turned(mouth.to * scale, other.heading))
                     let far = way_to(lips, me.pos).length
-                    if far < mouth.radius * scale + wide + 0.15
+                    if far < mouth.opens() * scale + wide + 0.15
                         && (far < nearest || far == nearest && it.slot + 1 < best) {
                         nearest = far
                         best = it.slot + 1
