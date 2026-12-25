@@ -708,6 +708,35 @@ fn living_on_both_light_and_flesh_is_each_done_worse() {
 }
 
 @test
+fn rock_gives_back_what_gets_into_it() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut water = Water::new(&mut gpu, 2, true, false, true)
+    let mut dissolved = water.nutrient.plain()
+    let places = water.places
+    // All that's dissolved is in the rock at first, as if left there by those living on it.
+    gpu.fill(&mut dissolved, (i) => if solid(&places, i) { 9000 as u32 } else { 0 })
+    let open = (gpu: &mut wgpu::Gpu, water: &Water) => {
+        let mut sums: gpu::Atomic<u32> = gpu.atomics(2)
+        gpu.clear(&mut sums)
+        let (places, now) = (water.places, water.nutrient.plain())
+        gpu.each(CELLS, (i) => {
+            if sums.len >= 2 {
+                sums.add(1, now.clamped(i))
+                if !solid(&places, i) { sums.add(0, now.clamped(i)) }
+            }
+        })
+        let mut read = [0 as u32; 2]
+        gpu.read(&sums.plain(), &mut read)
+        read
+    }
+    let before = open(&mut gpu, &water)
+    for tick in 0..400 { water.step(&mut gpu, tick * 2, false, false) }
+    let after = open(&mut gpu, &water)
+    assert(before[0] == 0 && after[0] > before[1] / 50, "some comes out: {after[0]} of {before[1]}")
+    assert(after[1] == before[1], "with none made or lost: {before[1]}, {after[1]}")
+}
+
+@test
 fn upwellings_feed_the_top() {
     let mut gpu = wgpu::Gpu::headless()
     let mut fed = [0 as u64; 2]

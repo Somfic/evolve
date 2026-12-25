@@ -405,8 +405,8 @@ pub fn flow_at(place: Place, pos: Vec2, tick: u32) -> Vec2 {
 @const STIR: usize = 8
 @const STIRRING: u32 = 12
 
-/// Whether `cell` is all rock, which holds what's in it for good.
-fn solid(places: &gpu::Buffer<Place>, cell: usize) -> bool {
+/// Whether `cell` is all rock. That holds what was in it when the world began, and gives back what those living on it leave there.
+mod fn solid(places: &gpu::Buffer<Place>, cell: usize) -> bool {
     places.clamped((cell / FIELD * 2 + 1) * MAP + cell % FIELD * 2 + 1).rock < -0.5
 }
 
@@ -543,12 +543,12 @@ impl Water {
             }
         })
         if tick % 2 == 0 {
-            spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
-            spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
+            spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1, MATTER_PER_CELL - SOUP)
+            spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR, MATTER_PER_CELL - SOUP)
             carry(gpu, &.carried, &mut .nutrient, &mut .spare)
         } else {
-            spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1)
-            spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1)
+            spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1, SOUP)
+            spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1, 0)
             // What's dead sinks, and so feeds the deep, where no light does.
             let now = .detritus.plain()
             let mut next = .spare.plain()
@@ -594,7 +594,8 @@ fn carry(gpu: &mut wgpu::Gpu, carried: &gpu::Buffer<i32>, what: &mut gpu::Atomic
     mem::swap(what, spare)
 }
 
-/// Evens `what` out between cells `stride` apart, `1 / share` of each going each way. None goes through rock.
+/// Evens `what` out between cells `stride` apart, `1 / share` of each going each way. None goes into
+/// rock, and out of it only what's there beyond the `kept` it always holds.
 fn spread(
     gpu: &mut wgpu::Gpu
     places: &gpu::Buffer<Place>
@@ -602,18 +603,26 @@ fn spread(
     spare: &mut gpu::Atomic<u32>
     share: u32
     stride: usize
+    kept: u32
 ) {
     let now = what.plain()
     let mut next = spare.plain()
     let places = *places
     gpu.fill(&mut next, (i) => {
-        let mut here = now.clamped(i)
-        if solid(&places, i) { return here }
+        let there = now.clamped(i)
+        let rock = solid(&places, i)
         let share = share.max(1)
-        let gives = here / share
+        let mut here = there
         for side in 0..4 {
             let other = beside(i, side, stride)
-            if other < CELLS && !solid(&places, other) { here = here - gives + now.clamped(other) / share }
+            continue if other >= CELLS
+            let its_rock = solid(&places, other)
+            // What it gives, and what it gets: each says the same of what goes between them.
+            if !its_rock { here -= (if rock { there - there.min(kept) } else { there }) / share }
+            if !rock {
+                let its = now.clamped(other)
+                here += (if its_rock { its - its.min(kept) } else { its }) / share
+            }
         }
         here
     })
