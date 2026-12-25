@@ -692,6 +692,22 @@ fn a_vent_feeds_the_dark() {
 }
 
 @test
+fn living_on_both_light_and_flesh_is_each_done_worse() {
+    let plain = cell_with(&[Segment { kind: LEAF, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }]).grown()
+    let body = plain.traits(0.0)
+    let leafy = uses(Traits { leaf: 2.0, mouth: 0.0, ..body })
+    let hunter = uses(Traits { leaf: 0.0, mouth: 2.0, ..body })
+    let mixed = uses(Traits { leaf: 1.0, mouth: 1.0, ..body })
+    assert(leafy.x == 1.0 && hunter.y == 1.0, "one alone is used in full")
+    assert(mixed.x < 0.7 && mixed.y < 0.7, "both are each used less: {mixed.x}, {mixed.y}")
+    let c = Creature { matter: 5000, energy: 5000, ..NOBODY }
+    let got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 900, stolen: 0, effort: 0.0 }
+    let (well, badly) = (lived(c, body, got), lived(c, body, Got { digests: 0.3, ..got }))
+    assert(badly.energy < well.energy, "it gets less out of it: {badly.energy}, {well.energy}")
+    assert(badly.matter + badly.burned == 5900 && well.matter + well.burned == 5900, "with no matter made or lost")
+}
+
+@test
 fn upwellings_feed_the_top() {
     let mut gpu = wgpu::Gpu::headless()
     let mut fed = [0 as u64; 2]

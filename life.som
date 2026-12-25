@@ -274,6 +274,17 @@ pub fn share_of(there: u32, asked: u32) -> f32 = if asked <= there { 1.0 } else 
     there as f32 / asked as f32 * 0.9999
 }
 
+/// How much of light and of flesh a body can't use that has as good as only the other's part, leaves or mouths.
+@const CLASH: f32 = 0.8
+
+/// How much of the light on its leaves, and of the flesh in its mouths, a body has use for, 0 to 1. What a body needs to live on
+/// one is in the way of the other, so who does both does each less well, by how much leaf there is to how much mouth.
+pub fn uses(traits: Traits) -> Vec2 {
+    let both = traits.leaf + traits.mouth
+    if both <= 0.0 { return vec2(1.0, 1.0) }
+    vec2(1.0 - CLASH * traits.mouth / both, 1.0 - CLASH * traits.leaf / both)
+}
+
 /// What a creature got this tick. `flesh` and `stolen` are matter and energy bitten off others.
 @Copy
 pub struct Got {
@@ -283,6 +294,8 @@ pub struct Got {
     pub detritus: u32
     pub flesh: u32
     pub stolen: u32
+    /// How much of the flesh it has use for, 0 to 1. The rest it burns for nothing.
+    pub digests: f32 = 1.0
     /// How hard its muscles and whips pushed.
     pub effort: f32
     /// How full of oxygen its water is, 0 to 1.
@@ -311,9 +324,10 @@ pub fn lived(c: Creature, traits: Traits, got: Got) -> Day {
     // Half of what's eaten is built in while there's room, the rest burned.
     let eaten = got.detritus + got.flesh
     let grown_by = got.nutrient + got.root
-    let built = (eaten / 2).min(room - grown_by.min(room))
+    let useful = (got.detritus + (got.flesh as f32 * got.digests) as u32).min(eaten)
+    let built = (useful / 2).min(room - grown_by.min(room))
     let burned = eaten - built
-    let gained = (got.light * LIGHT_YIELD + burned as f32 * BURN_YIELD) as u32 + got.stolen
+    let gained = (got.light * LIGHT_YIELD + (useful - built) as f32 * BURN_YIELD) as u32 + got.stolen
     let effort = got.effort * EFFORT
     let spared = (traits.gill * size * BREATH * got.air).min(effort * SPARED)
     let upkeep = traits.upkeep * size * (if got.ill { 1.0 + FEVER } else { 1.0 })
@@ -658,6 +672,8 @@ pub struct Rules {
     /// Whether anyone falls ill, and whether there are hot vents.
     pub disease: bool = true
     pub vents: bool = true
+    /// Whether leaves and mouths are in each other's way.
+    pub clash: bool = true
     /// Whether deep water comes up in places, with the food in it.
     pub wells: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
@@ -1586,6 +1602,8 @@ impl Life {
             got.ill = c.ill > 0
             if rules.air { got.air = (oxygen.clamped(cell) as f32 / AIRY as f32).min(1.0) }
             let want = wants(c, body)
+            let useful = if rules.clash { uses(body) } else { vec2(1.0, 1.0) }
+            got.digests = useful.y
             let cover = leaf_total.clamped(cell) as f32 / LEAF_PARTS
             if sun {
                 // Leaves held out of the water have the sun to themselves.
@@ -1603,6 +1621,7 @@ impl Life {
                 let wet = (want.leaf - out).max(0.0)
                 got.light = light_there(&places, c.pos, tick) * wet * (CELL_AREA / cover.max(CELL_AREA))
                     + out.min(want.leaf)
+                got.light = got.light * useful.x
             }
             // Only what it can still pay for, bitten or not.
             got.nutrient = (
@@ -1623,7 +1642,9 @@ impl Life {
                 let j = (act.target - 1) as usize
                 let prey = now.clamped(j)
                 got.flesh = (act.bite as f32 * share_of(prey.matter, asked_of.clamped(j))) as u32
-                got.stolen = (prey.energy as f32 * (got.flesh as f32 / prey.matter.max(1) as f32) * STOLEN) as u32
+                got.stolen = (
+                    prey.energy as f32 * (got.flesh as f32 / prey.matter.max(1) as f32) * STOLEN * useful.y
+                ) as u32
             }
             let size = grown(c, body)
             let mut stands = ADRIFT
