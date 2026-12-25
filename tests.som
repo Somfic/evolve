@@ -300,6 +300,27 @@ fn a_tail_that_is_a_little_askew_steers_both_ways() {
 }
 
 @test
+fn a_body_grows_as_a_whole() {
+    let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
+    let mut one = cell_with(
+        &[mouth, Segment { kind: MUSCLE, parent: 0, angle: 3.0, length: 1.0, width: 0.5, mirror: 0 }]
+    )
+    let small = one.grown().traits(0.0)
+    one.size = 2.0
+    let large = one.grown().traits(0.0)
+    assert((large.area - small.area * 4.0).abs() < 0.001, "twice as long and as wide: {large.area}, {small.area}")
+    assert(
+        (large.mouth - small.mouth * 4.0).abs() < 0.001 && (large.muscle - small.muscle * 4.0).abs() < 0.001
+        "all of it"
+    )
+    one.size = 4.0
+    one.segments[1].length = 4.0
+    let shape = one.grown()
+    assert(shape.parts[2].kind == MUSCLE, "nothing is lost of one that would reach too far")
+    assert(shape.traits(0.0).reach <= REACH + 0.001, "it's only as big as it can be: {shape.traits(0.0).reach}")
+}
+
+@test
 fn a_tail_on_a_mouth_pushes_it_mouth_first() {
     for i in 0..24 {
         let angle = i as f32 / 24.0 * 2.0 * f32::PI

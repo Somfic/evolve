@@ -186,6 +186,15 @@ pub @const EGG: f32 = 0.03
 pub @const GIVES_CHANCE: f32 = 0.06
 pub @const BROOD: u32 = 8
 
+/// How often a child is bigger or smaller all over than its parent, by at most `RESIZED` as a power of e, and what part of those
+/// by as much as `LEAPT`: a body that's good at one size may be no good a little bigger, and good again at twice that.
+pub @const RESIZE_CHANCE: f32 = 0.06
+pub @const RESIZED: f32 = 0.2
+pub @const LEAPS: f32 = 0.15
+pub @const LEAPT: f32 = 0.7
+pub @const SMALLEST_BODY: f32 = 0.3
+pub @const LARGEST_BODY: f32 = 4.0
+
 /// A mouth swallows what's at most this much as wide as it, whole, and as many as are in it, unless it's so full of energy, 0 to 1.
 pub @const GULP: f32 = 1.0
 pub @const SATED: f32 = 0.9

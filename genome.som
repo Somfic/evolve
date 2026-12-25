@@ -77,6 +77,8 @@ pub struct Genome {
     pub gives: f32 = 1.0
     /// How strong all its nerves are together, which have to be kept alive.
     pub nerves: f32 = 1.5
+    /// How many times as long and wide all of its body is as its segments say.
+    pub size: f32 = 1.0
 }
 
 pub @const NOTHING: Segment = Segment { kind: 0, parent: 0, angle: 0.0, length: 0.0, width: 0.0, mirror: 0 }
@@ -180,6 +182,7 @@ impl Genome {
         if random.chance(0.5) { child.mixes = other.mixes }
         if random.chance(0.5) { child.spares = other.spares }
         if random.chance(0.5) { child.gives = other.gives }
+        if random.chance(0.5) { child.size = other.size }
         let whose = random.next_u32()
         child.guard = .guard & whose | other.guard & (whose ^ 4294967295)
         let count = child.given(self, other, 0, true, random)
@@ -223,6 +226,10 @@ impl Genome {
         if random.chance(GUARD_CHANCE) { child.guard = child.guard ^ (1 as u32 << random.below(GUARDS)) }
         if random.chance(SPARES_CHANCE) { child.spares = 1 - child.spares }
         if random.chance(GIVES_CHANCE) { child.gives = (child.gives * (0.5 + random.next())).clamp(EGG, 1.0) }
+        if random.chance(RESIZE_CHANCE) {
+            let most = if random.chance(LEAPS) { LEAPT } else { RESIZED }
+            child.size = (child.size * ((random.next() * 2.0 - 1.0) * most).exp()).clamp(SMALLEST_BODY, LARGEST_BODY)
+        }
         if random.chance(MIXES_CHANCE) { child.mixes = (child.mixes + random.next() - 0.5).clamp(0.0, 1.0) }
         child
     }

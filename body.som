@@ -134,6 +134,17 @@ impl Genome {
                 count = count + 1
             }
         }
+        // All of it as many times as big, but no further than a body can reach.
+        let mut far = 0.001
+        for part in parts {
+            break if part.kind == EMPTY
+            far = far.max(part.from.length.max(part.to.length) + part.radius)
+        }
+        let by = .size.min(REACH / far)
+        for i in 0..SEGMENTS {
+            let part = parts[i]
+            parts[i] = Part { from: part.from * by, to: part.to * by, radius: part.radius * by, kind: part.kind }
+        }
         Shape { parts, gives: .gives }
     }
 }

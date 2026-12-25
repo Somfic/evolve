@@ -599,6 +599,8 @@ pub struct Rules {
     /// Whether children can be smaller than half their parent, whether big bodies cost less for their size, and whether mouths
     /// swallow what fits in them.
     pub eggs: bool = true
+    /// Whether bodies can become bigger or smaller all over.
+    pub sizes: bool = true
     pub thrift: bool = true
     pub gulps: bool = true
     /// Whether stomachs hold anything. They cost as much if not.
@@ -1435,6 +1437,7 @@ impl Life {
             let given = genome
             if mutation { genome = genome.mutated(&mut random) }
             if !eggs { genome.gives = 1.0 }
+            if !rules.sizes { genome.size = 1.0 }
             let rewiring = Rewiring::of(&given, &genome, mutation, &mut random)
             let mut strength = 0.0
             for k in 0..WIRES {
@@ -1985,6 +1988,10 @@ impl Life {
                 if body.gives < 0.2 { counts.add(49, 1) }
                 let size = body.area * grown(c, body)
                 counts.max(50, (size * 64.0) as u32)
+                if body.swims() && body.mouth > 0.0 && size >= 4.0 {
+                    counts.add(56, 1)
+                    if body.eye > 0.0 { counts.add(57, 1) }
+                }
                 if size >= 10.0 {
                     counts.add(51, 1)
                     if body.swims() { counts.add(52, 1) }
@@ -2059,6 +2066,8 @@ impl Life {
             spiky: n[35]
             stomachs: n[54]
             fed: n[55]
+            hunters: n[56]
+            seeing_hunters: n[57]
             floats: n[36]
             holdfasts: n[38]
             holding: n[41]
@@ -2097,7 +2106,7 @@ impl Life {
     }
 }
 
-@const COUNTS: usize = 56
+@const COUNTS: usize = 58
 
 /// How much there is of everything. All the matter there is fits a `u32`, so every part of it does.
 @Copy
@@ -2127,6 +2136,9 @@ pub struct Census {
     /// How many have stomachs, and how many of those have something in it.
     pub stomachs: u32
     pub fed: u32
+    /// How many of an area of 4 or more swim and have a mouth, and how many of those have eyes.
+    pub hunters: u32
+    pub seeing_hunters: u32
     /// How many have floats, and how many with leaves are at the surface.
     pub floats: u32
     pub holdfasts: u32
@@ -2192,7 +2204,7 @@ impl Census {
     /// What was died of.
     pub fn deaths(&self) -> string {
         let d = .died
-        "died, no mouth: hunger {d[0]}, eaten {d[1]}, chance {d[2]}; with one: hunger {d[3]}, eaten {d[4]}, chance {d[5]}; swallowed whole {d[6]}\n  children begin at {(.gives * 100.0).round()}%, {.layers} lay eggs; biggest {(.biggest * 10.0).round() / 10.0}, of 10 or more {.big}, that swim {.big_swimmers}, with mouths {.big_mouths}; stomachs {.stomachs}, with a meal in it {.fed}"
+        "died, no mouth: hunger {d[0]}, eaten {d[1]}, chance {d[2]}; with one: hunger {d[3]}, eaten {d[4]}, chance {d[5]}; swallowed whole {d[6]}\n  children begin at {(.gives * 100.0).round()}%, {.layers} lay eggs; biggest {(.biggest * 10.0).round() / 10.0}, of 10 or more {.big}, that swim {.big_swimmers}, with mouths {.big_mouths}; stomachs {.stomachs}, with a meal in it {.fed}; hunters of 4 or more {.hunters}, with eyes {.seeing_hunters}"
     }
 
     /// How much oxygen there is, and who uses it.
