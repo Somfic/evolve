@@ -10,6 +10,8 @@ pub struct Senses { pub values: [f32; 15] }
 pub struct Act {
     /// The creature it bites, and 1; 0 for none.
     pub target: u32
+    /// The same, until its next turn to bite: it keeps its hold in between.
+    pub holds: u32
     /// How much it asks to bite off, matter.
     pub bite: u32
     /// How hard its muscles push, 0 to 1.
@@ -20,9 +22,21 @@ pub struct Act {
     pub watched: u32
     /// Whether its grip lets go, from 0.5 on.
     pub loose: f32
+    /// 1 if its mouths are open, to bite or swallow.
+    pub gapes: u32
 }
 
-pub @const STILL: Act = Act { target: 0, bite: 0, right: 0.0, left: 0.0, memory: [0.0; 12], watched: 0, loose: 0.0 }
+pub @const STILL: Act = Act {
+    target: 0
+    holds: 0
+    bite: 0
+    right: 0.0
+    left: 0.0
+    memory: [0.0; 12]
+    watched: 0
+    loose: 0.0
+    gapes: 0
+}
 
 /// Where nerves are kept: in the world's buffer, or taken out of it.
 trait Nerves {

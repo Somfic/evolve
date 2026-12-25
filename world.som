@@ -284,6 +284,23 @@ pub fn flow_near(flows: &gpu::Buffer<Vec2>, pos: Vec2) -> Vec2 {
     flow
 }
 
+/// What part of the light comes past the leaves above `pos`, blended between cells.
+pub fn shade_near(shade: &gpu::Buffer<f32>, pos: Vec2) -> f32 {
+    let at = pos / CELL - vec2(0.5)
+    let low = vec2(at.x.floor(), at.y.floor())
+    let part = at - low
+    let mut much = 0.0
+    for dy in 0..2 {
+        for dx in 0..2 {
+            let x = (low.x as i32 + dx + FIELD as i32) as usize % FIELD
+            let y = (low.y as i32 + dy).clamp(0, FIELD as i32 - 1) as usize
+            let near = (if dx == 0 { 1.0 - part.x } else { part.x }) * (if dy == 0 { 1.0 - part.y } else { part.y })
+            much += shade.clamped(y * FIELD + x) * near
+        }
+    }
+    much
+}
+
 /// Which way out of the rock is at `pos`, a step long or nothing.
 pub fn way_out(places: &gpu::Buffer<Place>, pos: Vec2) -> Vec2 {
     let (across, down) = (vec2(1.5, 0.0), vec2(0.0, 1.5))
@@ -315,12 +332,13 @@ pub fn light_by(place: Place, pos: Vec2, tick: u32, sun: f32) -> f32 {
     (patches * season * place.light * brighter).clamp(0.0, 1.0) * 1.0.mix(sun, place.nights)
 }
 
-/// The same where the place isn't known yet.
-pub fn light_there(places: &gpu::Buffer<Place>, pos: Vec2, tick: u32) -> f32 = light_at(
+/// The same where the place isn't known yet, and less what leaves above it take.
+pub fn light_there(places: &gpu::Buffer<Place>, shade: &gpu::Buffer<f32>, pos: Vec2, tick: u32) -> f32 = light_at(
     place_at(places, pos)
     pos
     tick
 )
+    * shade.clamped(cell_of(pos))
 
 /// How much of the sun there is, 0 to 1: full for some of the day, none for some of the night.
 pub fn sun_at(tick: u32) -> f32 {
@@ -379,6 +397,9 @@ pub struct Water {
     carried: gpu::Buffer<i32>
     /// Which way each cell's water flows and how fast, as it was not long ago: only to be looked at.
     pub flows: gpu::Buffer<Vec2>
+    /// What part of the light the leaves above each cell let through to it.
+    pub shade: gpu::Buffer<f32>
+    shade_next: gpu::Buffer<f32>
     pub nutrient: gpu::Atomic<u32>
     pub detritus: gpu::Atomic<u32>
     pub oxygen: gpu::Atomic<u32>
@@ -397,6 +418,8 @@ impl Water {
             places: gpu.buffer(MAP * MAP)
             carried: gpu.buffer(CELLS * 2)
             flows: gpu.buffer(CELLS)
+            shade: gpu.buffer(CELLS)
+            shade_next: gpu.buffer(CELLS)
             nutrient: gpu.atomics(CELLS)
             detritus: gpu.atomics(CELLS)
             oxygen: gpu.atomics(CELLS)
@@ -406,6 +429,7 @@ impl Water {
             oxygen_change: gpu.atomics(CELLS)
             spare: gpu.atomics(CELLS)
         }
+        gpu.fill(&mut water.shade, (_i) => 1.0)
         gpu.fill(&mut water.places, (i) => {
             let pos = vec2((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5) * MAP_CELL
             let mut place = if regions { made_at(pos, seed) } else { OPEN_WATER }
@@ -442,6 +466,19 @@ impl Water {
         })
     }
 
+    /// The light goes a cell further down, past the `leaves` there, in `LEAF_PARTS`. It comes from the sides a little too.
+    pub fn shine(&mut self, gpu: &mut wgpu::Gpu, leaves: &gpu::Buffer<u32>) {
+        let (shade, leaves) = (.shade, *leaves)
+        gpu.fill(&mut .shade_next, (i) => {
+            if i < FIELD { return 1.0 }
+            let (over, x) = (i - FIELD - i % FIELD, i % FIELD)
+            past(&shade, &leaves, over + x) * 0.5
+                + past(&shade, &leaves, over + (x + 1) % FIELD) * 0.25
+                + past(&shade, &leaves, over + (x + FIELD - 1) % FIELD) * 0.25
+        })
+        mem::swap(&mut .shade, &mut .shade_next)
+    }
+
     /// The creatures' changes made, then each spread to the cells beside it. What leaves one cell is just what its
     /// neighbours get, in whole units, so none is made or lost.
     pub fn step(&mut self, gpu: &mut wgpu::Gpu, tick: u32, sun: bool, vents: bool) {
@@ -450,7 +487,7 @@ impl Water {
         let (nutrient, detritus) = (.nutrient, .detritus)
         let (nutrient_change, detritus_change) = (.nutrient_change, .detritus_change)
         let (oxygen, iron, oxygen_change) = (.oxygen, .iron, .oxygen_change)
-        let places = .places
+        let (places, shade) = (.places, .shade)
         gpu.each(CELLS, (i) => {
             let mut air: u32 = 0
             if i < oxygen.len && i < iron.len && i < oxygen_change.len {
@@ -471,7 +508,7 @@ impl Water {
                 if sun {
                     let pos = vec2((i % FIELD) as f32 + 0.5, (i / FIELD) as f32 + 0.5) * CELL
                     let bare = (1.0 - air as f32 / AIRY as f32 * 4.0).max(0.0)
-                    brewed = ((fresh as f32 * light_there(&places, pos, tick) * bare / BREW) as u32).min(fresh)
+                    brewed = ((fresh as f32 * light_there(&places, &shade, pos, tick) * bare / BREW) as u32).min(fresh)
                 }
                 if vents {
                     let hot = places.clamped((i / FIELD * 2 + 1) * MAP + i % FIELD * 2 + 1).vent
@@ -502,6 +539,12 @@ impl Water {
             mem::swap(&mut .detritus, &mut .spare)
         }
     }
+}
+
+/// What part of the light gets past the leaves of cell `at`, and all above it.
+fn past(shade: &gpu::Buffer<f32>, leaves: &gpu::Buffer<u32>, at: usize) -> f32 {
+    let cover = leaves.clamped(at) as f32 / LEAF_PARTS / CELL_AREA
+    shade.clamped(at) * (-SHADE * cover).exp()
 }
 
 /// What `Water.carried` is in parts of.

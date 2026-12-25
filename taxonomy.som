@@ -40,6 +40,8 @@ struct Sighting {
     rest: u32
     /// Brain, spike, float and holdfast, a byte each.
     last: u32
+    /// Stomach, a byte.
+    inside: u32
 }
 
 fn form_of(s: Sighting) -> Form {
@@ -59,6 +61,7 @@ fn form_of(s: Sighting) -> Form {
         byte(s.last, 8)
         byte(s.last, 16)
         byte(s.last, 24)
+        byte(s.inside, 0)
     ]
     let mut sum = 0.0
     for share in shares { sum += share }
@@ -132,7 +135,7 @@ impl Taxonomy {
 
     fn of(gpu: &mut wgpu::Gpu, known: Lineage, tick: u32) -> Taxonomy {
         let mut notes: List<Sighting> = List::with_capacity(SLOTS)
-        for _ in 0..SLOTS { notes.push(Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }) }
+        for _ in 0..SLOTS { notes.push(Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0, inside: 0 }) }
         Taxonomy { known: Arc::new(known), noted: gpu.buffer(SLOTS), notes, noted_at: tick, sorting: none }
     }
 
@@ -198,7 +201,9 @@ impl Taxonomy {
         let (creatures, traits, parts) = (life.creatures, life.traits, life.parts)
         gpu.fill(&mut .noted, (i) => {
             let c = creatures.clamped(i)
-            if c.matter == 0 || c.dead > 0 { return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 } }
+            if c.matter == 0 || c.dead > 0 {
+                return Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0, inside: 0 }
+            }
             let body = traits.clamped(i)
             // Any there is at all counts as some.
             let part = (area: f32) => if area <= 0.0 { 0 as u32 } else {
@@ -227,6 +232,7 @@ impl Taxonomy {
                     | twins.min(15) << 28
                 rest: part(body.whip) | part(body.feeler) << 8 | part(body.gill) << 16 | part(body.fin) << 24
                 last: part(body.brain) | part(body.spike) << 8 | part(body.float) << 16 | part(body.holdfast) << 24
+                inside: part(body.stomach)
             }
         })
         gpu.read(&.noted, .notes.as_slice_mut())
@@ -310,7 +316,7 @@ impl Lineage {
 
     /// What `save` wrote.
     mod fn open(from: &mut Opening, seed: u32) -> Lineage {
-        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0 }
+        let empty = Sighting { ancestor: 0, shares: 0, more: 0, rest: 0, last: 0, inside: 0 }
         let (tick, nodes, groups) = (from.number(), from.number(), from.number())
         let mut tree = Lineage {
             groups: List::empty()

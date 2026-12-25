@@ -274,7 +274,7 @@ fn a_feeler_feels_swimmers_and_not_drifters() {
         })
         gpu.fill(&mut life.creatures, (i) => near.clamped(i))
         life.find(&mut gpu)
-        run(&mut life, &mut gpu, 3)
+        run(&mut life, &mut gpu, TURNS + 1)
         let mut room: gpu::Buffer<Perceived> = gpu.buffer(1)
         let felt = life.perceived(&mut gpu, &mut room, 5)
         assert((felt.felt != 0) == swims, "only one who swims is felt")
@@ -516,6 +516,8 @@ fn spikes_hurt_who_bites_them() {
             if i > 1 { NOBODY } else { c }
         })
         life.find(&mut gpu)
+        // When it's the turn of all to bite.
+        life.tick = TURNS
         life.step(&mut gpu)
         let mut after = [NOBODY; 2]
         let from = life.creatures
@@ -527,6 +529,161 @@ fn spikes_hurt_who_bites_them() {
     }
     assert(hurt[0] == 0.0 && hurt[1] > 0.0, "and is hurt only by spikes: {hurt[0]}, {hurt[1]}")
     assert(hurt[2] == 0.0, "and not when it bites the bare side: {hurt[2]}")
+}
+
+/// A world with just these two, 1.5 apart, the first facing the second, after `ticks`: them, and all there is.
+fn two_after(gpu: &mut wgpu::Gpu, one: Genome, other: Genome, matter: [u32; 2], ticks: usize, rules: Rules) -> (
+    Life
+    [Creature; 2]
+) {
+    let mut life = Life::new(gpu, 3, rules)
+    let bodies = gpu.upload(&[one, other])
+    gpu.fill(&mut life.genomes, (i) => bodies.clamped(i))
+    gpu.fill(&mut life.traits, (i) => bodies.clamped(i).grown().traits(0.0))
+    gpu.fill(&mut life.parts, (i) => {
+        let shape = bodies.clamped(i / SEGMENTS).grown()
+        shape.parts[i % SEGMENTS]
+    })
+    gpu.fill(&mut life.creatures, (i) => {
+        if i > 1 { return NOBODY }
+        let much = matter[i]
+        let c = Creature { matter: much, energy: much / 2, born: i as u32, parent: 9, parent_born: 99, ..NOBODY }
+        Creature { pos: vec2(500.0 + i as f32 * 1.5, 500.0), ..c }
+    })
+    life.find(gpu)
+    run(&mut life, gpu, ticks)
+    let mut after = [NOBODY; 2]
+    let from = life.creatures
+    let mut two: gpu::Buffer<Creature> = gpu.buffer(2)
+    gpu.fill(&mut two, (i) => from.clamped(i))
+    gpu.read(&two, &mut after)
+    (life, after)
+}
+
+@test
+fn a_wide_mouth_swallows_what_fits() {
+    let mut gpu = wgpu::Gpu::headless()
+    let hunter = cell_with(&[Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 2.0, mirror: 0 }])
+    let mut thorny = cell_with(&[Segment { kind: SPIKE, parent: 0, angle: 2.0, length: 1.0, width: 0.4, mirror: 0 }])
+    thorny.segments[0].kind = LEAF
+    let mut leaf = Genome::luca()
+    leaf.segments[0].kind = LEAF
+    let mut large = leaf
+    large.segments[0].length = 3.0
+    large.segments[0].width = 3.0
+    // A small one, one too big, a small one with spikes, and a small one where nothing swallows.
+    for much, k in [600 as u32, 40000, 600, 600] {
+        let rules = Rules { places: false, mutation: false, gulps: k != 3 }
+        let (mut life, before) = two_after(
+            &mut gpu
+            hunter
+            if k == 2 { thorny } else if k == 1 { large } else { leaf }
+            [16000, much]
+            0
+            rules
+        )
+        let all = life.census(&mut gpu).matter
+        // When it's the turn of all to bite.
+        life.tick = TURNS
+        life.step(&mut gpu)
+        let census = life.census(&mut gpu)
+        assert(before[1].matter == much, "it was there")
+        assert((census.died[6] == 1) == (k == 0), "case {k}: {census.died[6]} swallowed")
+        if k == 0 {
+            assert(census.alive == 1, "it's gone")
+            assert(
+                census.matter > 16000 && census.matter <= all + 100
+                "and half of it is in who swallowed it: {census.matter}"
+            )
+        }
+    }
+}
+
+@test
+fn a_stomach_keeps_a_meal_for_later() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 2.0, mirror: 0 }
+    let hunter = cell_with(
+        &[mouth, Segment { kind: STOMACH, parent: 0, angle: 3.0, length: 1.0, width: 1.0, mirror: 0 }]
+    )
+    let mut leaf = Genome::luca()
+    leaf.segments[0].kind = LEAF
+    for holds in [true, false] {
+        let rules = Rules { places: false, mutation: false, stomachs: holds }
+        let (mut life, _before) = two_after(&mut gpu, hunter, leaf, [16000, 600], 0, rules)
+        let one = (life: &Life, gpu: &mut wgpu::Gpu) => {
+            let from = life.creatures
+            let mut room: gpu::Buffer<Creature> = gpu.buffer(1)
+            gpu.fill(&mut room, (_i) => from.clamped(0))
+            let mut read = [NOBODY]
+            gpu.read(&room, &mut read)
+            read[0]
+        }
+        let all = life.census(&mut gpu).all_matter()
+        life.tick = TURNS
+        life.step(&mut gpu)
+        let fed = one(&life, &mut gpu)
+        assert((fed.meal > 0) == holds, "a meal in it: {fed.meal}")
+        assert(life.census(&mut gpu).all_matter() == all, "and nothing is lost")
+        run(&mut life, &mut gpu, 100)
+        let later = one(&life, &mut gpu)
+        assert(!holds || later.meal < fed.meal, "it digests: {later.meal} of {fed.meal}")
+        assert(life.census(&mut gpu).all_matter() == all, "and still nothing is lost")
+    }
+}
+
+@test
+fn leaves_shade_what_is_under_them() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut water = Water::new(&mut gpu, 2, false, false, false)
+    let mut leaves: gpu::Buffer<u32> = gpu.buffer(CELLS)
+    // A bed ten cells deep and a quarter of the sea wide, a tenth of it leaf.
+    gpu.fill(&mut leaves, (i) => if i / FIELD < 10 && i % FIELD < 64 { (CELL_AREA * 0.1 * LEAF_PARTS) as u32 } else {
+        0
+    })
+    for _ in 0..40 { water.shine(&mut gpu, &leaves) }
+    let mut shade: List<f32> = List::with_capacity(CELLS)
+    for _ in 0..CELLS { shade.push(0.0) }
+    gpu.read(&water.shade, shade.as_slice_mut())
+    let at = (x: usize, y: usize) => *(shade.get(y * FIELD + x) else &0.0)
+    assert(at(32, 0) == 1.0, "nothing is over the top")
+    assert((at(32, 10) - (-SHADE).exp()).abs() < 0.02, "it's dark under it: {at(32, 10)}")
+    assert(at(160, 10) == 1.0, "and not beside it: {at(160, 10)}")
+}
+
+@test
+fn eggs_are_small_and_many() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut many = [0 as u32; 2]
+    for gives, k in [1.0, 0.05] {
+        let mut leaf = Genome::luca()
+        leaf.segments[0].kind = LEAF
+        leaf.gives = gives
+        let rules = Rules { places: false, mutation: false, disease: false, nights: false }
+        let (mut life, _) = two_after(&mut gpu, leaf, leaf, [16000, 16000], 60, rules)
+        let census = life.census(&mut gpu)
+        many[k] = census.alive
+        assert(census.layers == (if k == 0 { 0 } else { census.alive }), "children take after their parents")
+    }
+    assert(many[1] > many[0] + 4, "there are more of them: {many[0]}, {many[1]}")
+    let body = Genome::luca().grown().traits(0.0)
+    let egg = Traits { gives: 0.05, ..body }
+    assert(full(egg) < full(body) * 0.6 && whole_of(egg) == whole_of(body), "an egg takes little")
+}
+
+@test
+fn big_bodies_cost_less_for_their_size() {
+    assert(thrift(0.5) == 1.0 && thrift(THRIFTY) == 1.0, "small ones pay in full")
+    // Pushing as hard takes less out of a big one, for its size.
+    let left = (area: f32) => {
+        let body = Traits { area, weight: area, upkeep: 0.0, ..Genome::luca().grown().traits(0.0) }
+        let got = Got { light: 0.0, nutrient: 0, detritus: 0, flesh: 0, stolen: 0, effort: area * 10.0 }
+        let energy = (area * 4000.0) as u32
+        let day = lived(Creature { matter: (area * DENSITY) as u32, energy, ..NOBODY }, body, got)
+        (energy - day.energy) as f32 / area
+    }
+    assert(left(THRIFTY * 16.0) < left(THRIFTY) * 0.6, "it swims for less: {left(THRIFTY * 16.0)}, {left(THRIFTY)}")
+    assert((thrift(THRIFTY * 16.0) - 0.5).abs() < 0.001, "one sixteen times as big half: {thrift(THRIFTY * 16.0)}")
 }
 
 @test
@@ -552,6 +709,8 @@ fn some_spare_their_own_kind() {
             if i > 1 { NOBODY } else { Creature { pos: vec2(500.0 + i as f32 * 1.5, 500.0), ..c } }
         })
         life.find(&mut gpu)
+        // When it's the turn of all to bite.
+        life.tick = TURNS
         life.step(&mut gpu)
         let mut after = [NOBODY; 2]
         let from = life.creatures
@@ -622,7 +781,7 @@ fn the_sea_has_places_and_nobody_is_in_the_rocks() {
             let p = place_at(&places, pos)
             let kind: usize = if p.rock < 0.0 { 0 } else if p.cave > 0.5 { 1 } else if p.reef > 0.5 {
                 2
-            } else if p.rush > 0.1 { 3 } else if p.light > 0.5 { 4 } else { 5 }
+            } else if p.rush > RUSH * 0.4 { 3 } else if p.light > 0.5 { 4 } else { 5 }
             if kind < counts.len { counts.add(kind, 1) }
         })
         let mut n = [0 as u32; 8]
@@ -758,8 +917,8 @@ fn upwellings_feed_the_top() {
         // The soup, and what was put in the lower 181 of the rows.
         assert(all == CELLS as u64 * 11000 + 181 * FIELD as u64 * 20000, "with no matter made or lost: {all}")
     }
-    // Only a little, as swirls stir all of the sea.
-    assert(fed[1] * 100 > fed[0] * 102, "more comes up into the light: {fed[0]}, {fed[1]}")
+    // Only a little, as they're slow, and swirls stir all of the sea.
+    assert(fed[1] * 1000 > fed[0] * 1002, "more comes up into the light: {fed[0]}, {fed[1]}")
 }
 
 @test
@@ -1157,6 +1316,38 @@ fn groups_nest_and_keep_their_names() {
     let mut everyone: u32 = 0
     for group in tree.groups() { if group.rank == 0 { everyone += group.alive } }
     assert(everyone == life.census(&mut gpu).alive, "everyone is in a kingdom")
+}
+
+@test
+fn a_first_muscle_is_a_tail_and_first_eyes_look_ahead() {
+    let mut random = Random::new(5)
+    let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
+    let mut biter = Genome::luca()
+    biter.segments[0].kind = MOUTH
+    let (mut tails, mut eyes) = (0 as u32, 0 as u32)
+    let (mut forward, mut paired) = (0 as u32, 0 as u32)
+    for parent in [Genome::luca(), cell_with(&[mouth]), biter] {
+        for _ in 0..60000 {
+            let child = parent.mutated(&mut random)
+            // Those with just the one new part.
+            continue if child.count() != parent.count() + 1 || child.count() >= SEGMENTS
+            let new = child.segments[child.count() - 1]
+            let t = child.grown().traits(0.0)
+            if new.kind == MUSCLE && new.length == NEW_TAIL {
+                let push = t.push_right + t.push_left
+                if push.x > 0.0 && push.y.abs() < push.x { forward += 1 }
+                tails += 1
+            }
+            if new.kind == EYE && new.length == SMALLEST {
+                if new.mirror == 1 { paired += 1 }
+                eyes += 1
+            }
+        }
+    }
+    assert(tails > 20 && eyes > 20, "they come about: {tails}, {eyes}")
+    // All but those that changed once more at the same birth.
+    assert(forward * 10 > tails * 9, "a tail pushes it forward: {forward} of {tails}")
+    assert(paired * 10 > eyes * 9, "and there's an eye on each side: {paired} of {eyes}")
 }
 
 @test

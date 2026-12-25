@@ -33,6 +33,7 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         brain: 0.0
         spike: 0.0
         float: 0.0
+        stomach: 0.0
         lift: 0.0
         heave: vec2(0.0, 0.0)
         holdfast: 0.0
@@ -45,6 +46,8 @@ pub @const NO_PORTRAIT: Portrait = Portrait {
         area: 0.0
         weight: 0.0
         upkeep: 0.0
+        gives: 1.0
+        gape: 0.0
         reach: 0.0
         drag: vec2(0.0, 0.0)
         spin_drag: 0.0
@@ -137,6 +140,9 @@ impl Portrait {
         let mind = if !.thinks { "" } else if cells == 0 { " It has no brain, only reflexes." } else {
             " Its brain has {cells} {if cells == 1 { "cell" } else { "cells" }}."
         }
+        let belly = if .traits.stomach > 0.0 && .traits.mouth > 0.0 {
+            " Its stomach keeps a big meal for later."
+        } else { "" }
         let guard = if .traits.armour > 0.0 { " Its armour makes it harder to bite." } else { "" }
         let guard = if .traits.holdfast > 0.0 {
             if .traits.grips > 1.0 {
@@ -150,11 +156,15 @@ impl Portrait {
         let guard = if .traits.mouth > 0.0 && .genome.spares == 1 { "{guard} It doesn't bite its own kind." } else {
             guard
         }
+        let gives = .genome.gives
+        let guard = if gives > 0.9 { guard } else if gives < 0.2 {
+            "{guard} It lays eggs, each {(gives * 100.0).round().max(1.0)}% of its size."
+        } else { "{guard} Its children are born small, {(gives * 100.0).round()}% of its size." }
         let mixes = .genome.mixes
         let mixing = if mixes < 0.01 { " Its children have only its own genes." } else {
             " Of its children, {(mixes * 100.0).round()}% have genes of one like it near too, if there is one."
         }
-        "{food} {way}{wary}{steady}{breath}{mind}{guard}{mixing}"
+        "{food} {way}{wary}{steady}{breath}{belly}{mind}{guard}{mixing}"
     }
 
     /// What it's doing this moment.
@@ -162,13 +172,15 @@ impl Portrait {
         if .creature.hurt > 0.0 { return "Being bitten!" }
         if .creature.height > 0 { return "Holding on to another, {.creature.height} up in its colony" }
         if .creature.ill > 0 { return "Ill, for {.creature.ill} more ticks" }
-        if .act.target != 0 { return "Biting another creature" }
+        if .act.holds != 0 { return "Biting another creature" }
         let size = grown(.creature, .traits)
         if .swims && .act.left + .act.right > 0.1 {
             return if (.act.left - .act.right).abs() > 0.3 { "Swimming, and turning" } else { "Swimming" }
         }
         if size < 0.95 { return "Drifting, still growing up" }
-        if .creature.matter as f32 > .traits.weight * DENSITY * 1.8 { "Nearly ready to split in two" } else {
+        if .creature.matter as f32 > whole_of(.traits) + (full(.traits) - whole_of(.traits)) * 0.8 {
+            if .traits.gives > 0.9 { "Nearly ready to split in two" } else { "Nearly ready for a child" }
+        } else {
             "Drifting"
         }
     }
@@ -178,7 +190,7 @@ impl Portrait {
 fn about_part(kind: u32) -> (string, string) = match kind {
     1 => ("Leaf", "Makes energy from light")
     2 => ("Absorber", "Soaks up dead matter")
-    3 => ("Mouth", "Bites what it touches")
+    3 => ("Mouth", "Bites, and swallows what fits")
     4 => ("Armour", "Makes it harder to bite")
     5 => ("Muscle", "Pushes it through the water")
     6 => ("Eye", "Senses light and what is near")
@@ -189,6 +201,7 @@ fn about_part(kind: u32) -> (string, string) = match kind {
     11 => ("Brain", "Thinks: more of it has more cells")
     12 => ("Spike", "Hurts whoever bites it")
     13 => ("Float", "A bladder of air, that lifts it")
+    15 => ("Stomach", "Keeps a big meal for later")
     _ => ("Grip", "Holds on; on a muscle, a foot")
 }
 
@@ -207,7 +220,7 @@ impl Specimens {
         let mut traits: List<Traits> = List::empty()
         let mut parts: List<Part> = List::empty()
         let mut acts: List<Act> = List::empty()
-        for kind in 1..15 {
+        for kind in 1..16 {
             let mut genome = Genome::luca()
             let (length, width) = if kind == 6 { (0.5, 1.5) } else if kind == 5 { (2.2, 1.0) } else if kind == 7 {
                 (2.4, 0.12)
@@ -215,13 +228,13 @@ impl Specimens {
                 (1.4, 1.3)
             } else if kind == 11 { (0.9, 1.4) } else if kind == 12 { (1.6, 0.5) } else if kind == 13 {
                 (1.2, 1.2)
-            } else if kind == 14 { (1.4, 1.0) } else { (1.3, 1.5) }
+            } else if kind == 14 { (1.4, 1.0) } else if kind == 15 { (1.3, 1.3) } else { (1.3, 1.5) }
             genome.segments[0] = Segment { kind: kind as u32, parent: 0, angle: 0.0, length, width, mirror: 0 }
             let shape = genome.grown()
             for part in shape.parts { parts.push(part) }
             traits.push(shape.traits(0.0))
             creatures.push(Creature { matter: 4000000000, ..NOBODY })
-            acts.push(Act { target: 1, left: 0.6, right: 0.6, ..STILL })
+            acts.push(Act { target: 1, holds: 1, left: 0.6, right: 0.6, ..STILL })
         }
         let mut seen = Seen::of(life, 0.0, 0)
         seen.creatures = gpu.upload(creatures.as_slice())
@@ -230,7 +243,7 @@ impl Specimens {
         seen.acts = gpu.upload(acts.as_slice())
         let mut pictures: List<gpu::Texture> = List::empty()
         let mut handles: List<usize> = List::empty()
-        for _ in 0..14 {
+        for _ in 0..15 {
             let picture: gpu::Texture = gpu.blank(PICTURE, PICTURE)
             handles.push(ui.image_of(picture))
             pictures.push(picture)
@@ -591,7 +604,10 @@ fn creature(ctx: Ctx, p: &Portrait, shown: &Panels, tree: &Taxonomy, tallest: f3
     cui_separator(ctx)
     say(ctx, "How it's doing", 13.0, FAINT)
     let size = grown(p.creature, p.traits)
-    bar(ctx, "Energy", p.creature.energy as f32 / (p.traits.area * size * 8192.0).max(1.0), vec3(0.95, 0.85, 0.35))
+    bar(ctx, "Energy", p.creature.energy as f32 / (p.traits.area * size * STORE).max(1.0), vec3(0.95, 0.85, 0.35))
+    if p.traits.stomach > 0.0 {
+        bar(ctx, "Stomach", p.creature.meal as f32 / (p.traits.stomach * size * MEAL).max(1.0), colour_of(STOMACH))
+    }
     bar(ctx, "Grown", size, vec3(0.45, 0.70, 0.95))
     cui_separator(ctx)
     genome(ctx, &p.genome, &shown.wires)

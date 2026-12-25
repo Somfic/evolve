@@ -16,6 +16,7 @@ pub fn colour_of(kind: u32) -> Vec3 = match kind {
     11 => vec3(0.94, 0.72, 0.64)
     12 => vec3(0.88, 0.36, 0.76)
     13 => vec3(0.80, 0.86, 0.46)
+    15 => vec3(0.72, 0.62, 0.36)
     _ => vec3(0.52, 0.36, 0.22)
 }
 
@@ -74,6 +75,7 @@ fn profile(kind: u32, s: f32) -> f32 = match kind {
     8 => 1.0 - 0.7 * s
     9 => 0.45 + 0.75 * ((0.08 + 0.84 * s) * f32::PI).sin()
     14 => 0.55 + 0.75 * s * s
+    15 => 0.70 + 0.45 * (s * f32::PI).sin()
     13 => 0.75 + 0.45 * (s * f32::PI).sin()
     12 => 1.15 - 1.05 * s
     11 => 0.80 + 0.30 * (s * f32::PI).sin()
@@ -238,6 +240,16 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
             let cleft = (y.abs() / r).smoothstep(0.03, 0.12)
             skin = skin.mix(vec3(0.48, 0.16, 0.20).mix(vec3(1.0, 0.80, 0.72), ridge * cleft), clear)
         }
+        if part.kind == STOMACH {
+            // A soft bag, ringed by folds, through which what's in it shows dark: the fuller, the more.
+            let round = vec2(s - 0.5, y / wide.max(0.01) * 0.5).length
+            let most = (body.stomach * grown(c, body) * MEAL).max(1.0)
+            let filled = (c.meal as f32 / most).min(1.0).sqrt()
+            let fold = (x / radius.max(0.05) * 8.0 + (y / radius.max(0.05) * 3.0).sin()).cos() * 0.5 + 0.5
+            let wall = vec3(0.80, 0.70, 0.42) * (0.78 + 0.22 * fold)
+            let food = vec3(0.42, 0.14, 0.12) * (0.8 + 0.4 * speck)
+            skin = skin.mix(wall.mix(food, 1.0 - round.smoothstep(filled * 0.5 - 0.08, filled * 0.5)), clear)
+        }
         if part.kind == MUSCLE {
             // Red fibres running its length, a pale tendon where it joins, and a thin fin where it ends.
             let strand = grain(vec2(x / radius * 1.6, y / wide.max(0.01) * 7.0), 9)
@@ -266,7 +278,7 @@ pub fn creature_look(seen: &Seen, i: usize, c: Creature, body: Traits, way: Vec2
 
         if part.kind == MOUTH && inner > 0.0 {
             // Jaws: a wedge open to the front, wider as it chews, toothed along both edges.
-            let chewing = if act.target != 0 { 0.30 + 0.30 * (time * 0.7).sin() } else { 0.0 }
+            let chewing = if act.holds != 0 { 0.30 + 0.30 * (time * 0.7).sin() } else { 0.0 }
             let deep = x - length + radius * 0.35
             let edge = deep * (0.55 + chewing) - y.abs()
             if deep > 0.0 && edge > 0.0 {

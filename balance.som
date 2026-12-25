@@ -49,8 +49,9 @@ pub @const YEAR: f32 = DAY as f32 * 7.5
 pub @const CURRENT: f32 = 0.012
 pub @const SWIRLS: u32 = 7
 
-/// How fast the current goes in its middle.
-pub @const RUSH: f32 = 0.25
+/// How fast the current goes in its middle. A decent swimmer beats it, and the upwellings: where water is faster than anyone,
+/// it takes food past who only drifts, and swimming is of no use.
+pub @const RUSH: f32 = 0.05
 
 /// How fast hot water rises over a vent. What's dead doesn't sink through it.
 pub @const UPDRAFT: f32 = 0.15
@@ -63,7 +64,7 @@ pub @const VENTING: f32 = 120.0
 /// How many upwellings there are, where deep water comes up into the light with what's dissolved in it, how fast it rises in
 /// the middle of one, and how far from there it stops rising.
 pub @const WELLS: u32 = 2
-pub @const WELLING: f32 = 0.2
+pub @const WELLING: f32 = RUSH * 0.8
 pub @const WELL_WIDE: f32 = 32.0
 
 /// How deep that water comes from, about.
@@ -92,7 +93,7 @@ pub @const RUSTING: u32 = 4
 pub @const DENSITY: f32 = 4096.0
 
 /// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
-pub @const UPKEEP: [f32; 15] = [
+pub @const UPKEEP: [f32; 16] = [
     0.0 // nothing
     12.0 // leaf
     8.0 // absorber
@@ -108,16 +109,18 @@ pub @const UPKEEP: [f32; 15] = [
     3.0 // spike
     3.0 // float
     2.0 // grip
+    2.0 // stomach
 ]
 
 /// And what any part costs, however small, so that one of no use doesn't come along for free.
 pub @const PART_UPKEEP: f32 = 0.4
 pub @const NERVE_UPKEEP: f32 = 0.05
 
-/// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks.
-pub @const LIFT: [f32; 15] = [
+/// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks. A leaf does a little, so that a big
+/// plant needs a float, a grip on rock or a muscle to stay in the light. Tiny ones hardly sink (`HEFTY`).
+pub @const LIFT: [f32; 16] = [
     0.0 // nothing
-    0.10 // leaf
+    -0.03 // leaf
     -0.20 // absorber
     0.0 // mouth
     -0.60 // armour
@@ -131,6 +134,7 @@ pub @const LIFT: [f32; 15] = [
     -0.50 // spike
     1.50 // float
     -0.15 // grip
+    0.0 // stomach
 ]
 
 /// Energy a unit of body area can keep: what a leaf makes in so many ticks of full light.
@@ -145,6 +149,10 @@ pub @const HUNGRY: f32 = 0.2
 pub @const RESTED: f32 = 0.6
 
 // What it lives on.
+
+/// Leaves shade what's under them: a cell full of them lets only the part exp(-this) of the light through. In balance a bloom is
+/// as deep as its light goes, not as the sea.
+pub @const SHADE: f32 = 0.3
 
 /// Energy a unit of leaf makes a tick in full light.
 pub @const LIGHT_YIELD: f32 = 64.0
@@ -166,11 +174,41 @@ pub @const BRISK: f32 = 0.08
 /// What a unit of holdfast that grips draws out of what lies on the ground there: to grow with, like nutrients, not to live on.
 pub @const ROOT_RATE: f32 = 300.0
 
+// Being big, being born and growing up.
+
+/// A body bigger than this costs less to keep, and to move, for its size, the bigger the less: the whole of it by its area to the power of three
+/// quarters, as in all animals.
+pub @const THRIFTY: f32 = 2.0
+
+/// The least a child is given, as a part of a whole body, how often one is given more or less than its parent was, and how many
+/// ticks apart a parent may have children: small ones come one at a time.
+pub @const EGG: f32 = 0.03
+pub @const GIVES_CHANCE: f32 = 0.06
+pub @const BROOD: u32 = 8
+
+/// A mouth swallows what's at most this much as wide as it, whole, and as many as are in it, unless it's so full of energy, 0 to 1.
+pub @const GULP: f32 = 1.0
+pub @const SATED: f32 = 0.9
+
 // Biting, armour and spikes.
+
+/// Everyone looks round, thinks, bites and swallows once in so many ticks, and has children in the last of them. In between they go
+/// on as they were. It's what takes the GPU longest, and nobody gets far in a tick. `BROOD` has to be some times it.
+pub @const TURNS: u32 = 4
 
 /// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
 pub @const BITE_RATE: f32 = 250.0
 pub @const ARMOUR_KEEPS: f32 = 0.9
+
+/// The matter of a meal that a unit of stomach holds: several times what it's made of, as it stretches. And how much of that it
+/// digests a tick when its owner is starving: the fuller of energy that is, the slower, so that little goes to waste.
+pub @const MEAL: f32 = DENSITY * 4.0
+pub @const DIGESTION: f32 = MEAL / 256.0
+
+/// A meal in it holds a swimmer back, by this much for one that weighs as much as its body, and it sinks, as hard as so much of a
+/// part that sinks (`LIFT`).
+pub @const BURDEN: f32 = 0.5
+pub @const BALLAST: f32 = 0.3
 
 /// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
 pub @const STOLEN: f32 = 0.8
@@ -190,6 +228,11 @@ pub @const PUSH: f32 = 1.5
 
 /// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
 pub @const EFFORT: f32 = LIGHT_YIELD * 0.25
+
+/// That's at the speed `PACE`. The faster it goes, the more the water it pushes off against gives way, so a push costs more in step
+/// with the speed, and hardly anything but `IDLE` of it when slow: to cruise is cheap, to sprint is dear.
+pub @const PACE: f32 = 0.3
+pub @const IDLE: f32 = 0.15
 
 /// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
 /// body no faster than that, and one with much drag hardly at all.
@@ -368,4 +411,8 @@ pub @const CELL_ROOM: f32 = 0.12
 pub @const THINNEST: f32 = 0.06
 pub @const THICKEST: f32 = 0.15
 pub @const NEW_THREAD: f32 = 1.0
+
+/// How long a body's first muscle is: a tail, at its back. And how far its first eyes, one on each side, look away from straight ahead.
+pub @const NEW_TAIL: f32 = 1.0
+pub @const ASIDE: f32 = 0.8
 pub @const STRONGEST: f32 = 4.0

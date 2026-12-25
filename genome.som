@@ -28,8 +28,9 @@ pub @const BRAIN: u32 = 11
 pub @const SPIKE: u32 = 12
 pub @const FLOAT: u32 = 13
 pub @const GRIP: u32 = 14
+pub @const STOMACH: u32 = 15
 /// How many kinds mutation picks from, `LEAF` the first.
-pub @const KINDS: u32 = 14
+pub @const KINDS: u32 = 15
 
 /// What it senses (`Senses`), the most cells a brain has, each of which hears all the others as they were a tick ago and so
 /// remembers, and what's decided (`Act`).
@@ -71,6 +72,9 @@ pub struct Genome {
     pub guard: u32 = 0
     /// 1 if it doesn't bite, or look at, its own kind: those it could have a child with. The first one did.
     pub spares: u32 = 0
+    /// How big its children begin, as a part of a whole body: 1 for one that splits in two, little for one that lays eggs. Those
+    /// grow up by themselves, and it can have more of them.
+    pub gives: f32 = 1.0
     /// How strong all its nerves are together, which have to be kept alive.
     pub nerves: f32 = 1.5
 }
@@ -170,6 +174,7 @@ impl Genome {
         child.segments = [NOTHING; 16]
         if random.chance(0.5) { child.mixes = other.mixes }
         if random.chance(0.5) { child.spares = other.spares }
+        if random.chance(0.5) { child.gives = other.gives }
         let whose = random.next_u32()
         child.guard = .guard & whose | other.guard & (whose ^ 4294967295)
         let count = child.given(self, other, 0, true, random)
@@ -212,8 +217,18 @@ impl Genome {
         }
         if random.chance(GUARD_CHANCE) { child.guard = child.guard ^ (1 as u32 << random.below(GUARDS)) }
         if random.chance(SPARES_CHANCE) { child.spares = 1 - child.spares }
+        if random.chance(GIVES_CHANCE) { child.gives = (child.gives * (0.5 + random.next())).clamp(EGG, 1.0) }
         if random.chance(MIXES_CHANCE) { child.mixes = (child.mixes + random.next() - 0.5).clamp(0.0, 1.0) }
         child
+    }
+
+    /// Which way its mouth is, from its first part: that's the front. Straight ahead without one.
+    fn front(&self) -> f32 {
+        for s in .segments {
+            break if s.kind == EMPTY
+            if s.kind == MOUTH && s.parent == 0 { return s.angle }
+        }
+        0.0
     }
 
     /// One change: which is by `pick`, where by `place`, how much by `a` and `b`, each 0 to 1.
@@ -254,6 +269,20 @@ impl Genome {
                     part.kind = LEAF + (pick >> 20) % KINDS
                     part.length = if part.kind == WHIP || part.kind == FEELER { NEW_THREAD } else { SMALLEST }
                     part.width = 0.0
+                    // Muscles and eyes are of no use to who has just one, on any side: what works at once is a tail that pushes
+                    // the mouth ahead, and eyes that look where that goes.
+                    if part.kind == MUSCLE && !.has(MUSCLE) {
+                        part.parent = 0
+                        part.angle = .front() + f32::PI + (a - 0.5) * 0.4
+                        part.mirror = 0
+                        part.length = NEW_TAIL
+                    }
+                    if part.kind == EYE && !.has(EYE) {
+                        part.parent = 0
+                        // What grows from a mouth does so from its back, at most sideways.
+                        part.angle = if .segments[0].kind == MOUTH { f32::PI * 0.5 } else { .front() + ASIDE }
+                        part.mirror = 1
+                    }
                 }
                 .segments[count] = fitted(part)
             }
@@ -363,6 +392,9 @@ impl Rewiring {
         }
         new
     }
+
+    /// Whether a child with as many cells can have nerve `k` at all: if not, `wire` is 0 whatever it was.
+    pub fn could_have(&self, k: usize) -> bool = heard_by(k) < SENSES + .has && (k >= DECIDING || k % MEMORY < .has)
 
     /// Nerve `k`, that was as strong as `was`.
     pub fn wire(&self, k: usize, was: f32) -> f32 {

@@ -4,7 +4,8 @@
 //! `EVOLVE_NUMB=1` feelers, and with `EVOLVE_ALONE=1` nobody mixes genes, with
 //! `EVOLVE_AIRLESS=1` oxygen does nothing, and with `EVOLVE_MINDLESS=1` brains don't. With `EVOLVE_PLAIN=1`
 //! the sea is open water all over, with `EVOLVE_HEALTHY=1` nobody falls ill,
-//! with `EVOLVE_NIGHTLESS=1` it never gets dark, with `EVOLVE_DUST=1` all that dies is dust at once, with `EVOLVE_BOTH=1` leaves and mouths aren't in each other's way, and with `EVOLVE_STILL=1`
+//! with `EVOLVE_NIGHTLESS=1` it never gets dark, with `EVOLVE_DUST=1` all that dies is dust at once, with `EVOLVE_HALVES=1` all children are half their parent,
+//! with `EVOLVE_WASTE=1` big bodies cost as much for their size as small ones, with `EVOLVE_NIBBLE=1` nothing is swallowed whole, with `EVOLVE_HOLLOW=1` stomachs hold nothing, with `EVOLVE_CLEAR=1` leaves cast no shade, with `EVOLVE_PLOD=1` swimming slowly costs as much for each push, with `EVOLVE_BOTH=1` leaves and mouths aren't in each other's way, and with `EVOLVE_STILL=1`
 //! no deep water comes up.
 use som::c
 use som::io
@@ -34,6 +35,12 @@ pub fn first_world(gpu: &mut wgpu::Gpu) -> (Life, Taxonomy) {
         disease: number("EVOLVE_HEALTHY", 0) == 0
         nights: number("EVOLVE_NIGHTLESS", 0) == 0
         wells: number("EVOLVE_STILL", 0) == 0
+        eggs: number("EVOLVE_HALVES", 0) == 0
+        thrift: number("EVOLVE_WASTE", 0) == 0
+        gulps: number("EVOLVE_NIBBLE", 0) == 0
+        stomachs: number("EVOLVE_HOLLOW", 0) == 0
+        shade: number("EVOLVE_CLEAR", 0) == 0
+        glide: number("EVOLVE_PLOD", 0) == 0
         clash: number("EVOLVE_BOTH", 0) == 0
         remains: number("EVOLVE_DUST", 0) == 0
         mind: number("EVOLVE_MINDLESS", 0) == 0

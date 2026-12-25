@@ -14,7 +14,11 @@ pub struct Part {
 }
 
 @Copy
-pub struct Shape { pub parts: [Part; 16] }
+pub struct Shape {
+    pub parts: [Part; 16]
+    /// How big its children begin, `Genome.gives`.
+    pub gives: f32
+}
 
 /// What a grown body can do. The first are areas of each kind.
 @Copy
@@ -32,6 +36,7 @@ pub struct Traits {
     pub brain: f32
     pub spike: f32
     pub float: f32
+    pub stomach: f32
     pub holdfast: f32
     /// The end of its first grip, by which it stands or hangs on, the end of its second, by which it's held, and how many it has.
     pub foot: Vec2
@@ -47,6 +52,9 @@ pub struct Traits {
     /// Its area, with armour counted twice: what it takes to build, in units of `DENSITY`.
     pub weight: f32
     pub upkeep: f32
+    /// How big its children begin, as a part of a whole body, and the radius of its widest mouth.
+    pub gives: f32
+    pub gape: f32
     pub reach: f32
     /// How the water holds it back, going forward and sideways, and turning.
     pub drag: Vec2
@@ -126,7 +134,7 @@ impl Genome {
                 count = count + 1
             }
         }
-        Shape { parts }
+        Shape { parts, gives: .gives }
     }
 }
 
@@ -158,7 +166,7 @@ impl Shape {
     }
 
     pub fn traits(&self, nerves: f32) -> Traits {
-        let mut areas = [0.0; 15]
+        let mut areas = [0.0; 16]
         let mut t = Traits {
             leaf: 0.0
             absorber: 0.0
@@ -173,6 +181,7 @@ impl Shape {
             brain: 0.0
             spike: 0.0
             float: 0.0
+            stomach: 0.0
             holdfast: 0.0
             foot: vec2(0.0, 0.0)
             hand: vec2(0.0, 0.0)
@@ -185,6 +194,8 @@ impl Shape {
             area: 0.0
             weight: 0.0
             upkeep: nerves * NERVE_UPKEEP
+            gives: .gives
+            gape: 0.0
             reach: 0.0
             drag: vec2(0.5, 0.5)
             spin_drag: 0.5
@@ -196,7 +207,7 @@ impl Shape {
         for i in 0..SEGMENTS {
             let p = .parts[i]
             break if p.kind == EMPTY
-            let kind = (p.kind as usize).min(14)
+            let kind = (p.kind as usize).min(15)
             let along = p.to - p.from
             let length = along.length
             let width = p.radius * 2.0
@@ -217,6 +228,7 @@ impl Shape {
                 } else if t.grips == 1.0 { t.hand = p.to }
                 t.grips += 1.0
             }
+            if p.kind == MOUTH { t.gape = t.gape.max(p.radius) }
             t.lift += area * LIFT[kind]
             t.heave = t.heave + middle * (area * LIFT[kind])
             t.upkeep += area * UPKEEP[kind] + PART_UPKEEP
@@ -259,6 +271,7 @@ impl Shape {
         t.brain = areas[11]
         t.spike = areas[12]
         t.float = areas[13]
+        t.stomach = areas[15]
         t.weight = t.area + t.armour
         t
     }
