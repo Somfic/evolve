@@ -209,6 +209,13 @@ pub @const TURNS: u32 = 4
 pub @const BITE_RATE: f32 = 250.0
 pub @const ARMOUR_KEEPS: f32 = 0.9
 
+/// How hard a mouth bites goes by how fast it comes at its prey by its own swimming: this much for one that hangs still, 1 more for
+/// each `LUNGE` a tick, up to `HARDEST`. One slower than 1 swallows only what's that much less wide, as the rest slips away. What's
+/// dead doesn't, and to who holds on to rock the current brings its prey.
+pub @const STILL_JAWS: f32 = 0.2
+pub @const LUNGE: f32 = 0.15
+pub @const HARDEST: f32 = 2.0
+
 /// The matter of a meal that a unit of stomach holds: several times what it's made of, as it stretches. And how much of that it
 /// digests a tick when its owner is starving: the fuller of energy that is, the slower, so that little goes to waste.
 pub @const MEAL: f32 = DENSITY * 4.0

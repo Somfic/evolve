@@ -603,6 +603,8 @@ pub struct Rules {
     pub sizes: bool = true
     pub thrift: bool = true
     pub gulps: bool = true
+    /// Whether a mouth bites the harder the faster it comes. If not, all bite as if at a good pace.
+    pub lunges: bool = true
     /// Whether stomachs hold anything. They cost as much if not.
     pub stomachs: bool = true
     /// Whether leaves shade what's under them, and whether swimming slowly costs less for each push.
@@ -744,9 +746,16 @@ struct Hold {
     mouth: f32
 }
 
+/// How hard a mouth of `me` that points `way`, given as it lies, comes down on what lives, when it swims like `act`.
+mod fn jaws(me: Creature, body: Traits, act: Act, way: Vec2) -> f32 {
+    let ahead = swum(body, act, grown(me, body)).dot(way / way.length.max(0.001))
+    let speed = if me.rooted == 1 { ahead.max(me.passing) } else { ahead.max(0.0) }
+    (STILL_JAWS + speed / LUNGE).min(HARDEST)
+}
+
 /// The creature nearest to any of `i`'s mouths of those they touch. Only the mouth that touches it bites: another one, on
 /// the far side of the body, is no help.
-fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u32) -> Hold {
+fn touched(a: &Around, i: usize, me: Creature, body: Traits, act: Act, rules: Rules, tick: u32, seed: u32) -> Hold {
     let mut best: u32 = 0
     let mut biting: f32 = 0.0
     let mut nearest: f32 = 1000.0
@@ -781,7 +790,10 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, tick: u32, seed: u3
                         if apart < gape && (apart < nearest || apart == nearest && j as u32 + 1 < best) {
                             nearest = apart
                             best = j as u32 + 1
-                            biting = (mouth.to - mouth.from).length * mouth.radius * 2.0
+                            let hard = if rules.lunges && other.dead == 0 {
+                                jaws(me, body, act, mouth.to - mouth.from)
+                            } else { 1.0 }
+                            biting = (mouth.to - mouth.from).length * mouth.radius * 2.0 * hard
                         }
                     }
                 }
@@ -828,6 +840,10 @@ fn swallower(
                     let mouth = a.parts.clamped(j * SEGMENTS + k)
                     break if mouth.kind == EMPTY
                     continue if mouth.kind != MOUTH || mouth.radius * scale * GULP < wide
+                    if rules.lunges && me.dead == 0 {
+                        let hard = jaws(other, its, acts.clamped(j), mouth.to - mouth.from).min(1.0)
+                        continue if mouth.radius * scale * GULP * hard < wide
+                    }
                     let lips = wrapped(other.pos + turned(mouth.to * scale, other.heading))
                     let far = way_to(lips, me.pos).length
                     if far < mouth.radius * scale + wide + 0.15
@@ -1306,7 +1322,7 @@ impl Life {
                     gapes: if body.mouth > 0.0 && thought.bite > 0.0 { 1 } else { 0 }
                 }
                 if body.mouth > 0.0 && thought.bite > 0.0 {
-                    let hold = touched(&around, i, c, body, tick, seed)
+                    let hold = touched(&around, i, c, body, act, rules, tick, seed)
                     act.target = hold.target
                     act.holds = hold.target
                     if act.target != 0 {

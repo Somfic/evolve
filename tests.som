@@ -611,7 +611,7 @@ fn a_wide_mouth_swallows_what_fits() {
     large.segments[0].width = 3.0
     // A small one, one too big, a small one with spikes, and a small one where nothing swallows.
     for much, k in [600 as u32, 40000, 600, 600] {
-        let rules = Rules { places: false, mutation: false, gulps: k != 3 }
+        let rules = Rules { places: false, mutation: false, gulps: k != 3, lunges: false }
         let (mut life, before) = two_after(
             &mut gpu
             hunter
@@ -638,6 +638,25 @@ fn a_wide_mouth_swallows_what_fits() {
 }
 
 @test
+fn a_mouth_bites_harder_the_faster_it_comes() {
+    let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
+    let tail = Segment { kind: MUSCLE, parent: 0, angle: f32::PI, length: 2.0, width: 0.8, mirror: 0 }
+    let body = cell_with(&[mouth, tail]).grown().traits(0.0)
+    let me = Creature { matter: 4000000000, ..NOBODY }
+    let ahead = vec2(1.0, 0.0)
+    let hard = (push: f32) => jaws(me, body, Act { left: push, right: push, ..STILL }, ahead)
+    assert(hard(0.0) == STILL_JAWS, "hardly, when still: {hard(0.0)}")
+    assert(
+        hard(0.1) > hard(0.0) && hard(0.2) > hard(0.1) && hard(1.0) <= HARDEST
+        "harder with speed: {hard(0.1)}, {hard(0.2)}"
+    )
+    let behind = jaws(me, body, Act { left: 1.0, right: 1.0, ..STILL }, -ahead)
+    assert(behind == STILL_JAWS, "not a mouth that's dragged along: {behind}")
+    let rooted = jaws(Creature { rooted: 1, passing: 0.05, ..me }, body, STILL, ahead)
+    assert(rooted > STILL_JAWS, "and the current helps who holds on: {rooted}")
+}
+
+@test
 fn a_stomach_keeps_a_meal_for_later() {
     let mut gpu = wgpu::Gpu::headless()
     let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 2.0, mirror: 0 }
@@ -647,7 +666,7 @@ fn a_stomach_keeps_a_meal_for_later() {
     let mut leaf = Genome::luca()
     leaf.segments[0].kind = LEAF
     for holds in [true, false] {
-        let rules = Rules { places: false, mutation: false, stomachs: holds }
+        let rules = Rules { places: false, mutation: false, stomachs: holds, lunges: false }
         let (mut life, _before) = two_after(&mut gpu, hunter, leaf, [16000, 600], 0, rules)
         let one = (life: &Life, gpu: &mut wgpu::Gpu) => {
             let from = life.creatures
