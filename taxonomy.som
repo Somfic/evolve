@@ -153,6 +153,8 @@ impl Taxonomy {
         }
         if life.tick % ERA != 0 || life.tick == .noted_at { return }
         .settle()
+        // Sent along with a tick, this hangs NVIDIA's driver now and then.
+        life.wait(gpu)
         .note(gpu, life)
         .noted_at = life.tick
         let mut notes: List<Sighting> = List::with_capacity(SLOTS)
