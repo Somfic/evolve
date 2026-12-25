@@ -103,6 +103,11 @@ pub fn organ(from: usize) -> u32 {
 /// `part` within the sizes its kind may have.
 fn fitted(part: Segment) -> Segment {
     let mut fit = part
+    if part.kind == EYE {
+        fit.length = part.length.clamp(SMALLEST_EYE, LARGEST)
+        fit.width = part.width.clamp(SMALLEST_EYE, LARGEST)
+        return fit
+    }
     fit.length = part.length.clamp(SMALLEST, LARGEST)
     fit.width = if part.kind == WHIP || part.kind == FEELER {
         part.width.clamp(THINNEST, THICKEST)
@@ -282,6 +287,7 @@ impl Genome {
                         // What grows from a mouth does so from its back, at most sideways.
                         part.angle = if .segments[0].kind == MOUTH { f32::PI * 0.5 } else { .front() + ASIDE }
                         part.mirror = 1
+                        part.length = SMALLEST_EYE
                     }
                 }
                 .segments[count] = fitted(part)

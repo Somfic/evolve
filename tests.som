@@ -1338,7 +1338,7 @@ fn a_first_muscle_is_a_tail_and_first_eyes_look_ahead() {
                 if push.x > 0.0 && push.y.abs() < push.x { forward += 1 }
                 tails += 1
             }
-            if new.kind == EYE && new.length == SMALLEST {
+            if new.kind == EYE && new.length == SMALLEST_EYE {
                 if new.mirror == 1 { paired += 1 }
                 eyes += 1
             }

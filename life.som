@@ -908,9 +908,10 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
     let clear = clarity(eye)
     let edge = SPOT_EDGE.mix(EYE_EDGE, clear)
     let range = if !sees { 0.0 } else {
-        (body.reach * scale_of(me, body) + SIGHT * eye.sqrt() * BLIND_REACH.mix(1.0, bright.smoothstep(0.0, DIM))).min(
-            FARTHEST
-        )
+        (
+            body.reach * scale_of(me, body)
+                + SIGHT * eye.sqrt().sqrt() * BLIND_REACH.mix(1.0, bright.smoothstep(0.0, DIM))
+        ).min(FARTHEST)
     }
     let touch = if !rules.touch { 0.0 } else { TOUCH * (body.feeler * grown(me, body)).sqrt() }
     let mut strongest: f32 = 0.05

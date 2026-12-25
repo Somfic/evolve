@@ -324,9 +324,9 @@ pub @const HIGHEST: u32 = 60
 
 // Eyes and feelers.
 
-/// How far past its own body an eye of a unit sees; one bigger by so much as the square root sees further. `FARTHEST` is
+/// How far past its own body an eye of a unit sees; a bigger one sees further, but not by much: by the square root of its square root. `FARTHEST` is
 /// from its middle.
-pub @const SIGHT: f32 = 12.0
+pub @const SIGHT: f32 = 9.0
 
 /// In water with less light than this they see less far, down to this part of it in the dark.
 pub @const DIM: f32 = 0.3
@@ -403,6 +403,9 @@ pub @const BUDS: u32 = 39
 pub @const REWIRE_CHANCE: f32 = 0.35
 pub @const SMALLEST: f32 = 0.4
 pub @const LARGEST: f32 = 4.0
+
+/// Eyes begin as mere spots: on a tiny hunter a pair of the size other parts begin with is a quarter of its body, and only a burden.
+pub @const SMALLEST_EYE: f32 = 0.15
 
 /// How much brain a cell takes up.
 pub @const CELL_ROOM: f32 = 0.12
