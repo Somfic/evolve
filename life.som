@@ -11,120 +11,6 @@ pub @const ERA: u32 = 256
 pub @const SLOTS: usize = 262144
 pub @const FOUNDERS: usize = 1024
 
-/// Uptake for each unit of area, a tick.
-@const NUTRIENT_RATE: f32 = 40.0
-@const DETRITUS_RATE: f32 = 40.0
-/// A still body of this area soaks up half of what it could, and one that water passes this fast all of it.
-@const STALE: f32 = 1.5
-@const BRISK: f32 = 0.08
-/// What a unit of holdfast that grips draws out of what lies on the ground there: to grow with, like nutrients, not to live on.
-@const ROOT_RATE: f32 = 300.0
-/// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
-@const BITE_RATE: f32 = 250.0
-@const ARMOUR_KEEPS: f32 = 0.9
-/// How much matter a unit of spike tears off who bites its owner, a tick, and how near a mouth has to be to it for that. It's
-/// lost to the water, not to anyone.
-@const PRICK: f32 = 2000.0
-@const POINTS: f32 = 0.3
-/// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
-@const STOLEN: f32 = 0.8
-/// Energy a unit of leaf makes a tick in full light.
-@const LIGHT_YIELD: f32 = 64.0
-/// Building a unit of matter into a body costs one energy, which it holds; burning it gives back only this much.
-@const BURN_YIELD: f32 = 0.8
-/// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
-@const EFFORT: f32 = 16.0
-/// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
-/// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost, and is no use to what
-/// doesn't swim.
-@const BREATH: f32 = 120.0
-@const SPARED: f32 = 0.7
-/// Energy a unit of body area can keep.
-@const STORE: f32 = 8192.0
-/// What part of that it keeps to live on, and doesn't grow with: else the first night would be its last.
-@const KEPT: f32 = 0.5
-/// The chance of dying each tick whatever happens.
-@const HAZARD: f32 = 0.0002
-/// Bitten down to less than this part of a whole body, it dies.
-@const MORTAL: f32 = 0.2
-/// How much of the width of a round body of its size a creature keeps to itself; what part of what two are inside each other
-/// they're pushed apart, a tick; and how far one is pushed at most.
-@const ROOM: f32 = 1.35
-/// And what of that it needs to get past rocks.
-@const SLIM: f32 = 0.65
-@const YIELD: f32 = 0.5
-@const MOST_PUSHED: f32 = 1.0
-/// One that others are this far inside of has no room for a child: how far each is, as a part of the way to its middle, all
-/// together.
-@const CROWDED: f32 = 0.6
-/// How far the water jostles something tiny a tick, and how much less so what's bigger: that has to swim to get about.
-@const JOSTLED: f32 = 0.3
-@const HEAVIER: f32 = 1.5
-/// How fast lift takes a body up, or its weight down, for each unit of lift by unit of drag, and how fast it turns it right
-/// side up.
-@const RISING: f32 = 1.2
-/// Water is thick to what's smaller than this: it hardly rises or sinks.
-@const HEFTY: f32 = 3.0
-@const RIGHTING: f32 = 0.6
-/// What part of the difference between two that hold on to each other goes from one to the other each tick.
-@const SHARED: f32 = 0.05
-/// A grip lets go when it's pulled further than this from what it holds, and takes hold of another as near as that.
-@const TORN: f32 = 2.5
-@const REACHED: f32 = 0.6
-/// No colony is higher than this. It also undoes one that has come to hold on to itself.
-@const HIGHEST: u32 = 60
-/// How much further a muscle that walks gets a body than one that beats against water, for the same energy, and how near rock
-/// a foot has to be to stand on it.
-@const STRIDE: f32 = 2.5
-@const FOOTING: f32 = 0.9
-/// What part of the energy of swimming walking costs: a foot on rock doesn't slip.
-@const STEP: f32 = 0.2
-/// The same as `STRIDE` for a muscle without a foot that touches rock, and how near that is: more than nothing, so that there's
-/// something to gain on the way to legs.
-@const CREEP: f32 = 0.4
-@const TOUCHING: f32 = 0.4
-/// Who's still, and has less than this part of the energy it can keep, rests: at most this much of its upkeep is spared, the more
-/// the hungrier it is.
-@const HUNGRY: f32 = 0.2
-@const RESTED: f32 = 0.6
-/// How near rock the end of a holdfast has to be to grip it.
-pub @const GRIP_ROOM: f32 = 0.7
-/// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
-@const SLIPS: f32 = 0.04
-/// The dead crumble by one in this many of what's left of them a tick, and are gone when less than this part of a whole body is
-/// left. What's smaller than this when it dies does so at once.
-@const CRUMBLES: u32 = 3000
-@const SCRAPS: f32 = 0.08
-@const WHOLE: f32 = 1.0
-/// How fast they sink, a big one.
-@const DEAD_WEIGHT: f32 = 0.35
-/// The fastest anything goes, and turns, in a tick.
-@const FASTEST: f32 = 0.8
-@const FASTEST_TURN: f32 = 0.25
-/// How far past its own body an eye of a unit sees; one bigger by so much as the square root sees further. `FARTHEST` is
-/// from its middle.
-@const SIGHT: f32 = 12.0
-/// In water with less light than this they see less far, down to this part of it in the dark.
-@const DIM: f32 = 0.3
-@const BLIND_REACH: f32 = 0.2
-@const FARTHEST: f32 = 16.0
-/// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
-@const SPOT_EDGE: f32 = -0.2
-@const EYE_EDGE: f32 = 0.5
-
-/// Eyes stay on what they look at until something else is this much nearer, as a part of how far it is.
-@const HOLD: f32 = 0.6
-
-/// A body that's for a tenth part fin is held to its course as well as fins can: they need water going past, so all of it
-/// only from this speed on. It's jostled that much less, and turns up to twice as fast.
-@const RUDDER: f32 = 10.0
-@const CRUISE: f32 = 0.1
-@const STEADIED: f32 = 0.8
-
-/// How strongly a unit of feeler feels a body of one unit of area going one a tick, one away; a feeler feels more by the
-/// square root of its size.
-@const TOUCH: f32 = 10.0
-
 /// A creature. Which one it is, is its slot and the tick it was `born`, together.
 @Copy
 pub struct Creature {
@@ -176,18 +62,6 @@ pub struct Creature {
 
 /// Never ill yet.
 pub @const HEALTHY: u32 = 4294967295
-/// How long an illness lasts, how much more its upkeep costs who has it, and its chance to die of it each tick.
-@const ILLNESS: u32 = 400
-@const FEVER: f32 = 1.0
-@const DEADLY: f32 = 0.0012
-/// Who catches what is looked at once in so many ticks.
-@const ROUNDS: u32 = 4
-/// The chance each of those to catch it from one who's as good as touching, how close that is, and how often it changes on the way.
-@const CATCHING: f32 = 0.12
-@const CLOSE: f32 = 1.0
-@const SHIFTS: f32 = 0.03
-/// The chance each of those that a healthy creature falls ill of itself: how new diseases come.
-@const OUTBREAK: f32 = 0.0000008
 
 pub @const NOBODY: Creature = Creature {
     pos: vec2(0.0, 0.0)
@@ -273,9 +147,6 @@ fn ground_of(places: &gpu::Buffer<Place>, c: Creature, body: Traits) -> usize {
 pub fn share_of(there: u32, asked: u32) -> f32 = if asked <= there { 1.0 } else {
     there as f32 / asked as f32 * 0.9999
 }
-
-/// How much of light and of flesh a body can't use that has as good as only the other's part, leaves or mouths.
-@const CLASH: f32 = 0.8
 
 /// How much of the light on its leaves, and of the flesh in its mouths, a body has use for, 0 to 1. What a body needs to live on
 /// one is in the way of the other, so who does both does each less well, by how much leaf there is to how much mouth.
@@ -880,9 +751,6 @@ pub struct Perceived {
     /// The creature whose swimming it feels most, and 1; 0 for none.
     pub felt: u32
 }
-
-/// How far to its right and left a creature tastes the water, and an eye compares the light.
-pub @const FEELS: f32 = 3.0
 
 /// What `i` senses. Any cell can tell how light it is, but which way it's lighter takes an eye, and so does knowing that
 /// something's near. What that is, how leafy, how big and how spiky, is only as clear as the eye is big. A feeler feels the wake of who

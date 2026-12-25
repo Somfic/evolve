@@ -1,30 +1,8 @@
 //! A genome grown into a body: where its parts are, and what they let it do. Worked out once, at birth.
 use som::gpu
 
-/// Matter in a unit of area of body. Armour is this much again.
-pub @const DENSITY: f32 = 4096.0
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
-/// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
-@const UPKEEP: [f32; 15] = [0.0, 12.0, 8.0, 8.0, 2.0, 6.0, 10.0, 6.0, 4.0, 10.0, 3.0, 14.0, 3.0, 3.0, 2.0]
-/// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks.
-@const LIFT: [f32; 15] = [0.0, 0.10, -0.20, 0.0, -0.60, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.50, 1.50, -0.15]
-/// And what any part costs, however small, so that one of no use doesn't come along for free.
-@const PART_UPKEEP: f32 = 0.4
-@const NERVE_UPKEEP: f32 = 0.05
-/// How hard a unit of muscle pushes.
-pub @const PUSH: f32 = 1.5
-/// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
-/// body no faster than that, and one with much drag hardly at all.
-@const GRASP: f32 = 0.6
-pub @const LASH: f32 = 0.3
-/// How much harder a muscle or whip pushes with a fin at its end, as a fish's tail does: this times how big the fin is next to
-/// it, up to twice as hard. It takes no more energy: to push more water back more slowly wastes less. On a whip it holds on
-/// to more water, but beats it back no faster.
-@const TAIL_FIN: f32 = 2.0
-@const MOST_FIN: f32 = 1.0
-/// How much of a push goes sideways when a muscle in the middle of a body, a tail, works on one side only.
-@const BEND: f32 = 0.4
 
 /// A grown part, a line with a round thickness, as the body lies facing +x, its first segment in the middle.
 @Copy

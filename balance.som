@@ -1,0 +1,371 @@
+//! Every number that tunes the world, in one place: what things yield, cost and allow, and how fast the sea works. What follows
+//! from another is written so. Sizes of arrays and the kinds of parts are where they're used; the lie of the sea is in `world`.
+
+// The sea: its matter, and how that comes round.
+
+/// All the matter there is, for each cell. It never changes, only where it is and what it's in.
+pub @const MATTER_PER_CELL: u32 = 12288
+
+/// How much of it is the soup that life starts on, dead matter that never lived. The rest is dissolved.
+pub @const SOUP: u32 = 11000
+
+/// One in this many of what's in a cell goes to each of the four beside it, every other tick: what's dissolved on the even
+/// ones, what's dead and oxygen on the odd ones.
+pub @const NUTRIENT_SPREAD: u32 = 6
+pub @const DETRITUS_SPREAD: u32 = NUTRIENT_SPREAD * 5
+
+/// Swirls too small to see carry what's dissolved this many cells at once. Without them what sinks would hardly come back
+/// up, and the light would have nothing to grow.
+pub @const STIR: usize = 8
+pub @const STIRRING: u32 = NUTRIENT_SPREAD * 2
+
+/// One in this many of the detritus falls apart into nutrients by itself, each tick.
+pub @const DECAY: u32 = 16384
+
+/// One in this many of the dead matter in a cell sinks to the one below, every other tick, but for the finest, which stays afloat.
+pub @const SINKING: u32 = 75
+pub @const AFLOAT: u32 = 3000
+
+/// Light on water with no oxygen makes soup of what's dissolved: one in this many a tick in full light. That's what there is
+/// to live on until something has leaves, and it ends by itself when those have filled the water with oxygen.
+pub @const BREW: f32 = 6000.0
+
+// Light and time.
+
+/// How many units down light is down to about a third.
+pub @const CLARITY: f32 = 120.0
+
+/// A day and a night, in ticks, and how much brighter days are than it would be without nights, so that there's about as much
+/// light in all.
+pub @const DAY: u32 = 800
+pub @const BRIGHTER: f32 = 1.9
+
+/// A year, in ticks: seven and a half days.
+pub @const YEAR: f32 = DAY as f32 * 7.5
+
+// Currents, vents and upwellings.
+
+/// How strong the currents are, a unit of sea a tick, about.
+pub @const CURRENT: f32 = 0.012
+pub @const SWIRLS: u32 = 7
+
+/// How fast the current goes in its middle.
+pub @const RUSH: f32 = 0.25
+
+/// How fast hot water rises over a vent. What's dead doesn't sink through it.
+pub @const UPDRAFT: f32 = 0.15
+
+/// How many hot vents there are, on the floor of the deeps, and how much of what's dissolved each makes food of, one in this
+/// many a tick in its middle: what lives there needs no light.
+pub @const VENTS: u32 = 3
+pub @const VENTING: f32 = 120.0
+
+/// How many upwellings there are, where deep water comes up into the light with what's dissolved in it, how fast it rises in
+/// the middle of one, and how far from there it stops rising.
+pub @const WELLS: u32 = 2
+pub @const WELLING: f32 = 0.2
+pub @const WELL_WIDE: f32 = 32.0
+
+/// How deep that water comes from, about.
+pub @const WELL_DEEP: f32 = 600.0
+
+// Oxygen and iron.
+
+/// Water full of oxygen has this much in a cell. It isn't matter as bodies are, so it's made and lost: leaves make it, gills
+/// use it up, and it escapes to the air.
+pub @const AIRY: u32 = 4096
+pub @const OXYGEN_SPREAD: u32 = NUTRIENT_SPREAD
+
+/// One in this many of the oxygen in a cell escapes, each tick.
+pub @const ESCAPE: u32 = 512
+
+/// The iron dissolved in each cell when the world begins. Oxygen rusts it before any stays in the water, as it did in the
+/// first seas.
+pub @const IRON: u32 = 30000
+
+/// One in this many of the oxygen in a cell meets iron, each tick, while there is some.
+pub @const RUSTING: u32 = 4
+
+// What a body is made of and costs.
+
+/// Matter in a unit of area of body. Armour is this much again.
+pub @const DENSITY: f32 = 4096.0
+
+/// What a unit of area of each kind costs to keep alive, energy a tick, and what a brain costs for each strength of wire.
+pub @const UPKEEP: [f32; 15] = [
+    0.0 // nothing
+    12.0 // leaf
+    8.0 // absorber
+    8.0 // mouth
+    2.0 // armour
+    6.0 // muscle
+    10.0 // eye
+    6.0 // whip
+    4.0 // feeler
+    10.0 // gill
+    3.0 // fin
+    14.0 // brain
+    3.0 // spike
+    3.0 // float
+    2.0 // grip
+]
+
+/// And what any part costs, however small, so that one of no use doesn't come along for free.
+pub @const PART_UPKEEP: f32 = 0.4
+pub @const NERVE_UPKEEP: f32 = 0.05
+
+/// How hard water lifts a unit of area of each kind, less what it weighs: below 0 it sinks.
+pub @const LIFT: [f32; 15] = [
+    0.0 // nothing
+    0.10 // leaf
+    -0.20 // absorber
+    0.0 // mouth
+    -0.60 // armour
+    0.0 // muscle
+    0.0 // eye
+    0.0 // whip
+    0.0 // feeler
+    0.0 // gill
+    0.0 // fin
+    0.0 // brain
+    -0.50 // spike
+    1.50 // float
+    -0.15 // grip
+]
+
+/// Energy a unit of body area can keep: what a leaf makes in so many ticks of full light.
+pub @const STORE: f32 = LIGHT_YIELD * 128.0
+
+/// What part of that it keeps to live on, and doesn't grow with: else the first night would be its last.
+pub @const KEPT: f32 = 0.5
+
+/// Who's still, and has less than this part of the energy it can keep, rests: at most this much of its upkeep is spared, the more
+/// the hungrier it is.
+pub @const HUNGRY: f32 = 0.2
+pub @const RESTED: f32 = 0.6
+
+// What it lives on.
+
+/// Energy a unit of leaf makes a tick in full light.
+pub @const LIGHT_YIELD: f32 = 64.0
+
+/// Building a unit of matter into a body costs one energy, which it holds; burning it gives back only this much.
+pub @const BURN_YIELD: f32 = 0.8
+
+/// How much of light and of flesh a body can't use that has as good as only the other's part, leaves or mouths.
+pub @const CLASH: f32 = 0.8
+
+/// Uptake for each unit of area, a tick.
+pub @const NUTRIENT_RATE: f32 = 40.0
+pub @const DETRITUS_RATE: f32 = NUTRIENT_RATE
+
+/// A still body of this area soaks up half of what it could, and one that water passes this fast all of it.
+pub @const STALE: f32 = 1.5
+pub @const BRISK: f32 = 0.08
+
+/// What a unit of holdfast that grips draws out of what lies on the ground there: to grow with, like nutrients, not to live on.
+pub @const ROOT_RATE: f32 = 300.0
+
+// Biting, armour and spikes.
+
+/// What a unit of mouth bites off, a tick, and the most of that armour keeps it from.
+pub @const BITE_RATE: f32 = 250.0
+pub @const ARMOUR_KEEPS: f32 = 0.9
+
+/// How much of the energy a bitten creature had stored in what's bitten off, the biter gets.
+pub @const STOLEN: f32 = 0.8
+
+/// How much matter a unit of spike tears off who bites its owner, a tick, and how near a mouth has to be to it for that. It's
+/// lost to the water, not to anyone.
+pub @const PRICK: f32 = BITE_RATE * 8.0
+pub @const POINTS: f32 = 0.3
+
+/// Bitten down to less than this part of a whole body, it dies.
+pub @const MORTAL: f32 = 0.2
+
+// Moving through water.
+
+/// How hard a unit of muscle pushes.
+pub @const PUSH: f32 = 1.5
+
+/// Energy a unit of push costs a tick, whatever part it comes from: else the cheapest one is best for every body.
+pub @const EFFORT: f32 = LIGHT_YIELD * 0.25
+
+/// How much water a unit of whip's length holds on to, as drag does, and how fast it beats that back. A whip can move a
+/// body no faster than that, and one with much drag hardly at all.
+pub @const GRASP: f32 = 0.6
+pub @const LASH: f32 = 0.3
+
+/// How much harder a muscle or whip pushes with a fin at its end, as a fish's tail does: this times how big the fin is next to
+/// it, up to twice as hard. It takes no more energy: to push more water back more slowly wastes less. On a whip it holds on
+/// to more water, but beats it back no faster.
+pub @const TAIL_FIN: f32 = 2.0
+pub @const MOST_FIN: f32 = 1.0
+
+/// How much of a push goes sideways when a muscle in the middle of a body, a tail, works on one side only.
+pub @const BEND: f32 = 0.4
+
+/// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
+/// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost, and is no use to what
+/// doesn't swim.
+pub @const BREATH: f32 = 120.0
+pub @const SPARED: f32 = 0.7
+
+/// A body that's for a tenth part fin is held to its course as well as fins can: they need water going past, so all of it
+/// only from this speed on. It's jostled that much less, and turns up to twice as fast.
+pub @const RUDDER: f32 = 10.0
+pub @const CRUISE: f32 = 0.1
+pub @const STEADIED: f32 = 0.8
+
+/// The fastest anything goes, and turns, in a tick.
+pub @const FASTEST: f32 = 0.8
+pub @const FASTEST_TURN: f32 = 0.25
+
+/// How far the water jostles something tiny a tick, and how much less so what's bigger: that has to swim to get about.
+pub @const JOSTLED: f32 = 0.3
+pub @const HEAVIER: f32 = 1.5
+
+/// How fast lift takes a body up, or its weight down, for each unit of lift by unit of drag, and how fast it turns it right
+/// side up.
+pub @const RISING: f32 = 1.2
+pub @const RIGHTING: f32 = 0.6
+
+/// Water is thick to what's smaller than this: it hardly rises or sinks.
+pub @const HEFTY: f32 = 3.0
+
+// On rock.
+
+/// How much further a muscle that walks gets a body than one that beats against water, for the same energy, and how near rock
+/// a foot has to be to stand on it.
+pub @const STRIDE: f32 = 2.5
+pub @const FOOTING: f32 = 0.9
+
+/// What part of the energy of swimming walking costs: a foot on rock doesn't slip.
+pub @const STEP: f32 = 0.2
+
+/// The same as `STRIDE` for a muscle without a foot that touches rock, and how near that is: more than nothing, so that there's
+/// something to gain on the way to legs.
+pub @const CREEP: f32 = 0.4
+pub @const TOUCHING: f32 = 0.4
+
+/// How near rock the end of a holdfast has to be to grip it.
+pub @const GRIP_ROOM: f32 = 0.7
+
+/// What isn't swimming holds on to a rock it touches: this much of the water's jostling moves it still.
+pub @const SLIPS: f32 = 0.04
+
+// Room, and holding on to each other.
+
+/// How much of the width of a round body of its size a creature keeps to itself; what part of what two are inside each other
+/// they're pushed apart, a tick; and how far one is pushed at most.
+pub @const ROOM: f32 = 1.35
+
+/// And what of that it needs to get past rocks.
+pub @const SLIM: f32 = 0.65
+pub @const YIELD: f32 = 0.5
+pub @const MOST_PUSHED: f32 = 1.0
+
+/// One that others are this far inside of has no room for a child: how far each is, as a part of the way to its middle, all
+/// together.
+pub @const CROWDED: f32 = 0.6
+
+/// What part of the difference between two that hold on to each other goes from one to the other each tick.
+pub @const SHARED: f32 = 0.05
+
+/// A grip lets go when it's pulled further than this from what it holds, and takes hold of another as near as that.
+pub @const TORN: f32 = 2.5
+pub @const REACHED: f32 = 0.6
+
+/// No colony is higher than this. It also undoes one that has come to hold on to itself.
+pub @const HIGHEST: u32 = 60
+
+// Eyes and feelers.
+
+/// How far past its own body an eye of a unit sees; one bigger by so much as the square root sees further. `FARTHEST` is
+/// from its middle.
+pub @const SIGHT: f32 = 12.0
+
+/// In water with less light than this they see less far, down to this part of it in the dark.
+pub @const DIM: f32 = 0.3
+pub @const BLIND_REACH: f32 = 0.2
+pub @const FARTHEST: f32 = 16.0
+
+/// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
+pub @const SPOT_EDGE: f32 = -0.2
+pub @const EYE_EDGE: f32 = 0.5
+
+/// Eyes stay on what they look at until something else is this much nearer, as a part of how far it is.
+pub @const HOLD: f32 = 0.6
+
+/// How far to its right and left a creature tastes the water, and an eye compares the light.
+pub @const FEELS: f32 = 3.0
+
+/// How strongly a unit of feeler feels a body of one unit of area going one a tick, one away; a feeler feels more by the
+/// square root of its size.
+pub @const TOUCH: f32 = 10.0
+
+// Dying, and what is left.
+
+/// The chance of dying each tick whatever happens.
+pub @const HAZARD: f32 = 0.0002
+
+/// The dead crumble by one in this many of what's left of them a tick, and are gone when less than this part of a whole body is
+/// left. What's smaller than this when it dies does so at once.
+pub @const CRUMBLES: u32 = 3000
+pub @const SCRAPS: f32 = 0.08
+pub @const WHOLE: f32 = 1.0
+
+/// How fast they sink, a big one.
+pub @const DEAD_WEIGHT: f32 = 0.35
+
+// Illness.
+
+/// How long an illness lasts, how much more its upkeep costs who has it, and its chance to die of it each tick.
+pub @const ILLNESS: u32 = 400
+pub @const FEVER: f32 = 1.0
+pub @const DEADLY: f32 = HAZARD * 6.0
+
+/// Who catches what is looked at once in so many ticks.
+pub @const ROUNDS: u32 = 4
+
+/// The chance each of those to catch it from one who's as good as touching, how close that is, and how often it changes on the way.
+pub @const CATCHING: f32 = 0.12
+pub @const CLOSE: f32 = 1.0
+pub @const SHIFTS: f32 = 0.03
+
+/// The chance each of those that a healthy creature falls ill of itself: how new diseases come.
+pub @const OUTBREAK: f32 = 0.0000008
+
+// How children differ.
+
+/// How often a child differs from its parent, for each of the changes a birth may make.
+pub @const CHANGES: u32 = 3
+pub @const CHANGE_CHANCE: f32 = 0.12
+
+/// How often a child is keener to mix genes than its parent, or less so.
+pub @const MIXES_CHANCE: f32 = 0.05
+
+/// How often a child bites its own kind if its parent doesn't, or the other way round.
+pub @const SPARES_CHANCE: f32 = 0.01
+
+/// How many ways bodies differ to a disease, and how often a child differs from its parent in one.
+pub @const GUARDS: u32 = 12
+pub @const GUARD_CHANCE: f32 = 0.04
+
+/// How often a part that changes kind becomes one of any kind, rather than of one the body has.
+pub @const INVENTION: f32 = 0.04
+
+/// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
+pub @const BUDS: u32 = 39
+pub @const REWIRE_CHANCE: f32 = 0.35
+pub @const SMALLEST: f32 = 0.4
+pub @const LARGEST: f32 = 4.0
+
+/// How much brain a cell takes up.
+pub @const CELL_ROOM: f32 = 0.12
+
+/// How wide whips and feelers are, and how long one that's new is.
+pub @const THINNEST: f32 = 0.06
+pub @const THICKEST: f32 = 0.15
+pub @const NEW_THREAD: f32 = 1.0
+pub @const STRONGEST: f32 = 4.0

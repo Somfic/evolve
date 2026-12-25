@@ -43,31 +43,6 @@ pub @const DECISIONS: usize = 4
 pub @const WIRES: usize = 432
 /// Where the wires to decisions start.
 pub @const DECIDING: usize = 324
-/// How much brain a cell takes up.
-@const CELL_ROOM: f32 = 0.12
-
-/// How often a child differs from its parent, for each of the changes a birth may make.
-@const CHANGES: u32 = 3
-@const CHANGE_CHANCE: f32 = 0.12
-/// How often a child is keener to mix genes than its parent, or less so.
-@const MIXES_CHANCE: f32 = 0.05
-/// How often a child bites its own kind if its parent doesn't, or the other way round.
-@const SPARES_CHANCE: f32 = 0.01
-/// How many ways bodies differ to a disease, and how often a child differs from its parent in one.
-pub @const GUARDS: u32 = 12
-@const GUARD_CHANCE: f32 = 0.04
-/// How often a part that changes kind becomes one of any kind, rather than of one the body has.
-@const INVENTION: f32 = 0.04
-/// How often, in a hundred, a new part is a small bud of any kind rather than a copy: the rest of the body stays as it was.
-@const BUDS: u32 = 39
-@const REWIRE_CHANCE: f32 = 0.35
-@const SMALLEST: f32 = 0.4
-@const LARGEST: f32 = 4.0
-/// How wide whips and feelers are, and how long one that's new is.
-@const THINNEST: f32 = 0.06
-@const THICKEST: f32 = 0.15
-@const NEW_THREAD: f32 = 1.0
-@const STRONGEST: f32 = 4.0
 
 /// One part of a body. `parent` is the segment it grows from, always an earlier one.
 @Copy

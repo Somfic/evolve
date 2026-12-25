@@ -10,32 +10,6 @@ pub @const FIELD: usize = 256
 pub @const CELLS: usize = 65536
 pub @const CELL: f32 = 4.0
 pub @const CELL_AREA: f32 = 16.0
-/// All the matter there is, for each cell. It never changes, only where it is and what it's in.
-pub @const MATTER_PER_CELL: u32 = 12288
-/// How much of it is the soup that life starts on, dead matter that never lived. The rest is dissolved.
-@const SOUP: u32 = 11000
-/// One in this many of what's in a cell goes to each of the four beside it, every other tick: what's dissolved on the even
-/// ones, what's dead and oxygen on the odd ones.
-@const NUTRIENT_SPREAD: u32 = 6
-@const DETRITUS_SPREAD: u32 = 30
-/// One in this many of the detritus falls apart into nutrients by itself, each tick.
-@const DECAY: u32 = 16384
-/// Water full of oxygen has this much in a cell. It isn't matter as bodies are, so it's made and lost: leaves make it, gills
-/// use it up, and it escapes to the air.
-pub @const AIRY: u32 = 4096
-@const OXYGEN_SPREAD: u32 = 6
-/// One in this many of the oxygen in a cell escapes, each tick.
-@const ESCAPE: u32 = 512
-/// The iron dissolved in each cell when the world begins. Oxygen rusts it before any stays in the water, as it did in the
-/// first seas.
-pub @const IRON: u32 = 30000
-/// One in this many of the oxygen in a cell meets iron, each tick, while there is some.
-@const RUSTING: u32 = 4
-/// Light on water with no oxygen makes soup of what's dissolved: one in this many a tick in full light. That's what there is
-/// to live on until something has leaves, and it ends by itself when those have filled the water with oxygen.
-@const BREW: f32 = 6000.0
-/// A year, in ticks.
-@const YEAR: f32 = 6000.0
 
 /// The cell `pos` is in.
 @contract result < CELLS
@@ -88,29 +62,13 @@ pub @const OPEN_WATER: Place = Place {
 /// Places are worked out this many a side, once.
 @const MAP: usize = 512
 @const MAP_CELL: f32 = 2.0
-/// The deepest the floor gets, and how many units down light is down to about a third.
-@const DEEPEST: f32 = 985.0
-@const CLARITY: f32 = 120.0
 /// The cells in the light, those above 180 deep: life begins there.
 pub @const SUNLIT: usize = 11520
-/// How many hot vents there are, on the floor of the deeps, and how much of what's dissolved each makes food of, one in this
-/// many a tick in its middle: what lives there needs no light.
-@const VENTS: u32 = 3
-@const VENTING: f32 = 120.0
-/// How fast hot water rises over a vent. What's dead doesn't sink through it.
-@const UPDRAFT: f32 = 0.15
-/// How many upwellings there are, where deep water comes up into the light with what's dissolved in it, how fast it rises in
-/// the middle of one, and how far from there it stops rising.
-@const WELLS: u32 = 2
-pub @const WELLING: f32 = 0.2
-@const WELL_WIDE: f32 = 32.0
-/// How deep that water comes from, about.
-@const WELL_DEEP: f32 = 600.0
+/// The deepest the floor gets.
+@const DEEPEST: f32 = 985.0
 /// How deep the plain is that the deeps are filled up to, and how far down it is from one ledge of a slope to the next.
 @const PLAIN_AT: f32 = 880.0
 @const LEDGES: f32 = 88.0
-/// How fast the current goes in its middle.
-@const RUSH: f32 = 0.25
 
 /// There may be a pillar or a boulder in each of so many columns.
 @const COLUMNS: i32 = 96
@@ -364,19 +322,10 @@ pub fn light_there(places: &gpu::Buffer<Place>, pos: Vec2, tick: u32) -> f32 = l
     tick
 )
 
-/// A day and a night, in ticks, and how much brighter days are than it would be without nights, so that there's about as much
-/// light in all.
-pub @const DAY: u32 = 800
-@const BRIGHTER: f32 = 1.9
-
 /// How much of the sun there is, 0 to 1: full for some of the day, none for some of the night.
 pub fn sun_at(tick: u32) -> f32 {
     ((tick as f32 * f32::PI * 2.0 / DAY as f32).sin() * 1.8 + 0.6).clamp(0.0, 1.0)
 }
-
-/// How strong the currents are, a unit of sea a tick, about.
-@const CURRENT: f32 = 0.012
-@const SWIRLS: u32 = 7
 
 /// Which way the water flows at `pos`: swirls of many sizes, slowly changing, so nowhere keeps what drifts into it.
 /// Each is a wave going its own way, flowing along its crests, and so are they all together: nothing piles up. A whole
@@ -396,14 +345,6 @@ pub fn flow_at(place: Place, pos: Vec2, tick: u32) -> Vec2 {
     if place.depth > 0.0 { flow.y = flow.y * pos.y.smoothstep(0.0, 40.0) }
     (flow + place.well + vec2(place.rush, -UPDRAFT * place.vent)) * place.rock.smoothstep(0.0, 6.0)
 }
-
-/// One in this many of the dead matter in a cell sinks to the one below, every other tick, but for the finest, which stays afloat.
-@const SINKING: u32 = 75
-@const AFLOAT: u32 = 3000
-/// Swirls too small to see carry what's dissolved this many cells at once. Without them what sinks would hardly come back
-/// up, and the light would have nothing to grow.
-@const STIR: usize = 8
-@const STIRRING: u32 = 12
 
 /// Whether `cell` is all rock. That holds what was in it when the world began, and gives back what those living on it leave there.
 mod fn solid(places: &gpu::Buffer<Place>, cell: usize) -> bool {

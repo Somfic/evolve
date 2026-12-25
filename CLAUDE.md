@@ -25,6 +25,7 @@ CLI from `~/som` (`SOM_HOME`), built first if it changed.
 - **No code says plant, animal or fungus.** Parts have abilities and costs; the names are the viewer's.
 
 ## Where things are
+`balance.som` every number that tunes the world, in one place: change those there, and write what follows from another so;
 `genome.som` what's inherited and how it mutates; `body.som` a genome grown into parts, and what they can do; `mind.som`
 senses and brain; `world.som` water, light and currents, and the sea's regions and rocks (worked out once, from the seed); `life.som` creatures and the tick (everyone asks, then everyone
 gets a share); `view.som` the sea and the window (1 to 4 speeds, click to follow, and see what it senses);
