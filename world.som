@@ -69,6 +69,8 @@ pub struct Place {
     pub vent: f32
     /// 1 where there are nights.
     pub nights: f32
+    /// Which way water goes round an upwelling there, and how fast: up in its middle, out under the surface, slowly down beside.
+    pub well: Vec2
 }
 
 pub @const OPEN_WATER: Place = Place {
@@ -80,6 +82,7 @@ pub @const OPEN_WATER: Place = Place {
     cave: 0.0
     vent: 0.0
     nights: 0.0
+    well: vec2(0.0, 0.0)
 }
 
 /// Places are worked out this many a side, once.
@@ -96,6 +99,13 @@ pub @const SUNLIT: usize = 11520
 @const VENTING: f32 = 120.0
 /// How fast hot water rises over a vent. What's dead doesn't sink through it.
 @const UPDRAFT: f32 = 0.15
+/// How many upwellings there are, where deep water comes up into the light with what's dissolved in it, how fast it rises in
+/// the middle of one, and how far from there it stops rising.
+@const WELLS: u32 = 2
+pub @const WELLING: f32 = 0.2
+@const WELL_WIDE: f32 = 32.0
+/// How deep that water comes from, about.
+@const WELL_DEEP: f32 = 600.0
 /// How deep the plain is that the deeps are filled up to, and how far down it is from one ledge of a slope to the next.
 @const PLAIN_AT: f32 = 880.0
 @const LEDGES: f32 = 88.0
@@ -151,6 +161,25 @@ fn vent_of(k: u32, seed: u32) -> Vec2 {
     best
 }
 
+/// How far to the side of `x` the middle of upwelling `k` is: off the edge of the shelf, on either side of it.
+fn from_well(k: u32, x: f32, seed: u32) -> f32 = across_to(shelf_of(seed) + (if k == 0 { 235.0 } else { 805.0 }), x)
+
+/// How much of an upwelling there is at depth `y`, 0 to 1: none at the surface, nor far down.
+fn welling(y: f32) -> f32 = y.smoothstep(0.0, 50.0) * (1.0 - y.smoothstep(WELL_DEEP - 150.0, WELL_DEEP + 150.0))
+
+/// Which way the water goes round the upwellings at `pos`. As much comes to each place as leaves it, but for the rocks.
+fn well_at(pos: Vec2, seed: u32) -> Vec2 {
+    let mut flow = vec2(0.0, 0.0)
+    for k in 0..WELLS {
+        let off = from_well(k, pos.x, seed)
+        let part = off / WELL_WIDE
+        let much = WELLING * (-part * part * 0.5).exp()
+        let out = off * (welling(pos.y + 0.5) - welling(pos.y - 0.5))
+        flow = flow + vec2(out, -(1.0 - part * part) * welling(pos.y)) * much
+    }
+    flow
+}
+
 /// The place at `pos` in the sea of `seed`.
 fn made_at(pos: Vec2, seed: u32) -> Place {
     let turn = f32::PI * 2.0 / SIZE
@@ -173,6 +202,7 @@ fn made_at(pos: Vec2, seed: u32) -> Place {
         cave: 0.0
         vent: 0.0
         nights: 0.0
+        well: vec2(0.0, 0.0)
     }
     place.light = (1.1 * (-pos.y / CLARITY).exp() - 0.04).max(0.0)
     // Here and there a tunnel winds through the rock, not far under it, and dark a little way in.
@@ -235,7 +265,17 @@ pub fn place_at(places: &gpu::Buffer<Place>, pos: Vec2) -> Place {
     let at = pos / MAP_CELL - vec2(0.5)
     let low = vec2(at.x.floor(), at.y.floor())
     let part = at - low
-    let mut place = Place { rock: 0.0, light: 0.0, rush: 0.0, depth: 0.0, reef: 0.0, cave: 0.0, vent: 0.0, nights: 0.0 }
+    let mut place = Place {
+        rock: 0.0
+        light: 0.0
+        rush: 0.0
+        depth: 0.0
+        reef: 0.0
+        cave: 0.0
+        vent: 0.0
+        nights: 0.0
+        well: vec2(0.0, 0.0)
+    }
     for dy in 0..2 {
         for dx in 0..2 {
             let x = (low.x as i32 + dx + MAP as i32) as usize % MAP
@@ -250,6 +290,7 @@ pub fn place_at(places: &gpu::Buffer<Place>, pos: Vec2) -> Place {
             place.cave = place.cave + one.cave * much
             place.vent = place.vent + one.vent * much
             place.nights = place.nights + one.nights * much
+            place.well = place.well + one.well * much
         }
     }
     place
@@ -262,6 +303,8 @@ pub fn place_name(place: Place) -> string = if place.vent > 0.15 {
     "the reef"
 } else if place.rush > RUSH * 0.4 {
     "the current"
+} else if place.well.y < -WELLING * 0.4 {
+    "an upwelling"
 } else if place.light > 0.5 { "sunlit water" } else if place.light > 0.02 { "the twilight" } else { "the dark deep" }
 
 fn rock_at(places: &gpu::Buffer<Place>, pos: Vec2) -> f32 = place_at(places, wrapped(pos)).rock
@@ -351,7 +394,7 @@ pub fn flow_at(place: Place, pos: Vec2, tick: u32) -> Vec2 {
         flow = flow + vec2(wave.y, -wave.x) * (phase.cos() * CURRENT * 2.5 / wave.length)
     }
     if place.depth > 0.0 { flow.y = flow.y * pos.y.smoothstep(0.0, 40.0) }
-    (flow + vec2(place.rush, -UPDRAFT * place.vent)) * place.rock.smoothstep(0.0, 6.0)
+    (flow + place.well + vec2(place.rush, -UPDRAFT * place.vent)) * place.rock.smoothstep(0.0, 6.0)
 }
 
 /// One in this many of the dead matter in a cell sinks to the one below, every other tick, but for the finest, which stays afloat.
@@ -390,6 +433,9 @@ fn sinking(places: &gpu::Buffer<Place>, cell: usize, there: u32) -> u32 {
 /// What's in the water, for each cell. `_change` is what this tick's creatures put in less what they took.
 pub struct Water {
     pub places: gpu::Buffer<Place>
+    /// How much of what's dissolved upwellings carry through the right side of each cell every other tick, and then through its
+    /// underside, in `WHOLE_CELL`ths of what's in the cell it leaves; below 0 to the left, and up.
+    carried: gpu::Buffer<i32>
     /// Which way each cell's water flows and how fast, as it was not long ago: only to be looked at.
     pub flows: gpu::Buffer<Vec2>
     pub nutrient: gpu::Atomic<u32>
@@ -405,9 +451,10 @@ pub struct Water {
 impl Water {
     /// All matter is dissolved, or the soup life starts on; `taken` of the soup is in the first creatures.
     /// All of it is open water if there are no `regions`.
-    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, regions: bool, nights: bool) -> Water {
+    pub fn new(gpu: &mut wgpu::Gpu, seed: u32, regions: bool, nights: bool, wells: bool) -> Water {
         let mut water = Water {
             places: gpu.buffer(MAP * MAP)
+            carried: gpu.buffer(CELLS * 2)
             flows: gpu.buffer(CELLS)
             nutrient: gpu.atomics(CELLS)
             detritus: gpu.atomics(CELLS)
@@ -422,7 +469,19 @@ impl Water {
             let pos = vec2((i % MAP) as f32 + 0.5, (i / MAP) as f32 + 0.5) * MAP_CELL
             let mut place = if regions { made_at(pos, seed) } else { OPEN_WATER }
             place.nights = if nights { 1.0 } else { 0.0 }
+            if regions && wells { place.well = well_at(pos, seed) }
             place
+        })
+        let places = water.places
+        gpu.fill(&mut water.carried, (i) => {
+            let cell = i / 2
+            let under = i % 2 == 1
+            let other = beside(cell, if under { 2 } else { 0 }, 1)
+            if other >= CELLS || solid(&places, cell) || solid(&places, other) { return 0 as i32 }
+            let middle = vec2((cell % FIELD) as f32 + 0.5, (cell / FIELD) as f32 + 0.5) * CELL
+            let side = place_at(&places, middle + (if under { vec2(0.0, CELL * 0.5) } else { vec2(CELL * 0.5, 0.0) }))
+            let fast = (if under { side.well.y } else { side.well.x }) * side.rock.smoothstep(0.0, 6.0)
+            (fast * 2.0 / CELL * WHOLE_CELL as f32) as i32
         })
         water.look_at_flows(gpu, 0)
         let mut nutrient = water.nutrient.plain()
@@ -486,6 +545,7 @@ impl Water {
         if tick % 2 == 0 {
             spread(gpu, &places, &mut .nutrient, &mut .spare, NUTRIENT_SPREAD, 1)
             spread(gpu, &places, &mut .nutrient, &mut .spare, STIRRING, STIR)
+            carry(gpu, &.carried, &mut .nutrient, &mut .spare)
         } else {
             spread(gpu, &places, &mut .detritus, &mut .spare, DETRITUS_SPREAD, 1)
             spread(gpu, &places, &mut .oxygen, &mut .spare, OXYGEN_SPREAD, 1)
@@ -501,6 +561,37 @@ impl Water {
             mem::swap(&mut .detritus, &mut .spare)
         }
     }
+}
+
+/// What `Water.carried` is in parts of.
+@const WHOLE_CELL: u32 = 4096
+
+/// `share` `WHOLE_CELL`ths of `there`, in whole units.
+fn part_of(there: u32, share: i32) -> u32 {
+    let share = share.clamp(0, 1000) as u32
+    there / WHOLE_CELL * share + there % WHOLE_CELL * share / WHOLE_CELL
+}
+
+/// Moves `what` along with the water of the upwellings.
+fn carry(gpu: &mut wgpu::Gpu, carried: &gpu::Buffer<i32>, what: &mut gpu::Atomic<u32>, spare: &mut gpu::Atomic<u32>) {
+    let now = what.plain()
+    let mut next = spare.plain()
+    let carried = *carried
+    gpu.fill(&mut next, (i) => {
+        let there = now.clamped(i)
+        let mut here = there
+        for side in 0..4 {
+            let other = beside(i, side, 1)
+            continue if other >= CELLS
+            // How much goes out through that side, which is kept with the cell to its left or above it.
+            let out = if side == 0 { carried.clamped(i * 2) } else if side == 1 {
+                -carried.clamped(other * 2)
+            } else if side == 2 { carried.clamped(i * 2 + 1) } else { -carried.clamped(other * 2 + 1) }
+            here = here - part_of(there, out) + part_of(now.clamped(other), -out)
+        }
+        here
+    })
+    mem::swap(what, spare)
 }
 
 /// Evens `what` out between cells `stride` apart, `1 / share` of each going each way. None goes through rock.

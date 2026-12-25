@@ -234,7 +234,7 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
         colour = colour + vec3(0.95, 0.38, 0.08) * place.vent.smoothstep(0.55, 1.0) * (0.6 + 0.4 * smoke)
     }
     // Streaks run along where it flows fast.
-    let speed = if place.rush < 0.02 { 0.0 } else { flow_near(&seen.flows, pos).length }
+    let speed = if place.rush < 0.02 && place.well.length < 0.02 { 0.0 } else { flow_near(&seen.flows, pos).length }
     if speed > 0.05 && pixel < 1.4 {
         colour = colour
             + vec3(0.09, 0.15, 0.18)

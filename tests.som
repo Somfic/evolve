@@ -692,6 +692,32 @@ fn a_vent_feeds_the_dark() {
 }
 
 @test
+fn upwellings_feed_the_top() {
+    let mut gpu = wgpu::Gpu::headless()
+    let mut fed = [0 as u64; 2]
+    for wells, k in [false, true] {
+        let mut water = Water::new(&mut gpu, 2, true, false, wells)
+        let mut dissolved = water.nutrient.plain()
+        gpu.fill(&mut dissolved, (i) => if i / FIELD < 75 { 0 as u32 } else { 20000 })
+        for tick in 0..2000 { water.step(&mut gpu, tick as u32, false, false) }
+        let mut all: u64 = 0
+        for kind, which in [water.nutrient.plain(), water.detritus.plain()] {
+            let mut cells: List<u32> = List::with_capacity(CELLS)
+            for _ in 0..CELLS { cells.push(0) }
+            gpu.read(&kind, cells.as_slice_mut())
+            for much, i in cells.as_slice() {
+                all += much as u64
+                if which == 0 && i / FIELD < 25 { fed[k] += much as u64 }
+            }
+        }
+        // The soup, and what was put in the lower 181 of the rows.
+        assert(all == CELLS as u64 * 11000 + 181 * FIELD as u64 * 20000, "with no matter made or lost: {all}")
+    }
+    // Only a little, as swirls stir all of the sea.
+    assert(fed[1] * 100 > fed[0] * 102, "more comes up into the light: {fed[0]}, {fed[1]}")
+}
+
+@test
 fn a_plant_stands_on_its_holdfast() {
     let mut gpu = wgpu::Gpu::headless()
     let mut life = Life::new(&mut gpu, 1, Rules { mutation: false, disease: false })

@@ -658,6 +658,8 @@ pub struct Rules {
     /// Whether anyone falls ill, and whether there are hot vents.
     pub disease: bool = true
     pub vents: bool = true
+    /// Whether deep water comes up in places, with the food in it.
+    pub wells: bool = true
     /// Whether anyone mixes genes. If not, how keen they are to still changes, by chance alone.
     pub mixing: bool = true
     /// Whether oxygen does anything. Leaves make it all the same.
@@ -986,7 +988,7 @@ fn c_full(c: Creature, body: Traits) -> f32 = (c.energy as f32 / (body.area * gr
 impl Life {
     pub fn new(gpu: &mut wgpu::Gpu, seed: u32, rules: Rules = Rules {}) -> Life {
         let mut life = Life {
-            water: Water::new(gpu, seed, rules.places, rules.nights)
+            water: Water::new(gpu, seed, rules.places, rules.nights, rules.wells)
             creatures: gpu.buffer(SLOTS)
             next: gpu.buffer(SLOTS)
             genomes: gpu.buffer(SLOTS)

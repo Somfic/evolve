@@ -18,6 +18,17 @@ run *args=".":
     EVOLVE_FONT_MEDIUM="$(fc-match -f %{file} "{{font}}:style=Medium")" \
     cargo run -q --manifest-path {{manifest}} --bin som -- run "$@"
 
+# Grow a world without a window and keep it in `file`, to try things on: `just grow old.world 75000`.
+grow file ticks="75000" seed="1":
+    EVOLVE_SEED={{seed}} EVOLVE_TICKS={{ticks}} EVOLVE_SAVE="{{file}}" just run
+
+# Go on from the world in `file` as it is, then with a control on: `just compare old.world EVOLVE_STILL`.
+compare file control ticks="20000":
+    echo "== as it is"
+    EVOLVE_LOAD="{{file}}" EVOLVE_TICKS={{ticks}} just run
+    echo "== with {{control}}"
+    {{control}}=1 EVOLVE_LOAD="{{file}}" EVOLVE_TICKS={{ticks}} just run
+
 # Run the `@test` functions.
 test *args=".":
     cargo run -q --manifest-path {{manifest}} --bin som -- test "$@"
