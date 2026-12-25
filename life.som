@@ -392,10 +392,7 @@ fn footing(
         break if leg.kind == EMPTY
         continue if leg.kind != MUSCLE
         // Those on its right by the one push, those on its left by the other, as they'd swim.
-        let middle = (leg.from.y + leg.to.y) * 0.5
-        let effort = if middle > 0.05 { act.right } else if middle < -0.05 { act.left } else {
-            (act.right + act.left) * 0.5
-        }
+        let effort = act.left.mix(act.right, right_of((leg.from + leg.to) * 0.5))
         let force = (leg.to - leg.from).length * leg.radius * 2.0 * PUSH * effort
         let mut end = leg.to
         let mut footed = false

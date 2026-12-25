@@ -248,6 +248,10 @@ pub @const MOST_FIN: f32 = 1.0
 /// How much of a push goes sideways when a muscle in the middle of a body, a tail, works on one side only.
 pub @const BEND: f32 = 0.4
 
+/// A muscle this far off the midline, the sine of the angle from the middle of the body, is a side's own. One in between is a tail
+/// for as much as it's near the midline, so that one a little askew steers still.
+pub @const OWN_SIDE: f32 = 0.5
+
 /// The energy of its swimming that a unit of gill spares a creature a tick, in water full of oxygen, and the most of it that
 /// can be spared: burning food with oxygen wastes less. It never gives energy, only lets less be lost, and is no use to what
 /// doesn't swim.

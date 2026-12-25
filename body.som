@@ -138,6 +138,9 @@ impl Genome {
     }
 }
 
+/// How much a muscle with its middle there is worked by the right side, 0 to 1: the rest is by the left.
+pub fn right_of(middle: Vec2) -> f32 = 0.5 + 0.5 * (middle.y / middle.length.max(0.001) / OWN_SIDE).clamp(-1.0, 1.0)
+
 impl Traits {
     /// Whether it can push itself through the water.
     pub fn swims(&self) -> bool = .muscle > 0.0 || .whip > 0.0
@@ -245,17 +248,15 @@ impl Shape {
                 t.force += force / more
                 let push = way * -force
                 let turn = middle.x * push.y - middle.y * push.x
-                let right = if middle.y > 0.05 { 1.0 } else if middle.y < -0.05 { 0.0 } else { 0.5 }
+                let right = right_of(middle)
                 t.push_right = t.push_right + push * right
                 t.turn_right += turn * right
                 t.push_left = t.push_left + push * (1.0 - right)
                 t.turn_left += turn * (1.0 - right)
                 // One in the middle bends to the side that works harder, which turns the body as a muscle on that side would.
-                if right == 0.5 {
-                    let bend = force * BEND * p.to.x.abs()
-                    t.turn_right += bend
-                    t.turn_left -= bend
-                }
+                let bend = force * BEND * p.to.x.abs() * (1.0 - (right * 2.0 - 1.0).abs())
+                t.turn_right += bend
+                t.turn_left -= bend
             }
         }
         t.leaf = areas[1]

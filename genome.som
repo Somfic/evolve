@@ -228,12 +228,20 @@ impl Genome {
     }
 
     /// Which way its mouth is, from its first part: that's the front. Straight ahead without one.
-    fn front(&self) -> f32 {
+    pub fn front(&self) -> f32 {
         for s in .segments {
             break if s.kind == EMPTY
             if s.kind == MOUTH && s.parent == 0 { return s.angle }
         }
         0.0
+    }
+
+    /// Whether working its right side harder turns it to the left, as seen from the end that goes ahead.
+    pub fn steers_other_way(&self) -> bool {
+        let body = .grown().traits(0.0)
+        let push = body.push_right.x + body.push_left.x
+        let ahead = if body.force > 0.0 && push.abs() > 0.01 { push } else { .front().cos() }
+        (body.turn_right < body.turn_left) != (ahead < 0.0)
     }
 
     /// One change: which is by `pick`, where by `place`, how much by `a` and `b`, each 0 to 1.
@@ -383,8 +391,8 @@ impl Rewiring {
         }
         if new.eyed {
             // Which side has to work harder to turn right goes by where on the body its muscles are.
-            let body = child.grown().traits(0.0)
-            if body.turn_right < body.turn_left { new.eye = -new.eye }
+            // And by which end goes ahead: one that swims the other way has to turn its back to what it wants to get to.
+            if child.steers_other_way() { new.eye = -new.eye }
         }
         if mutation && random.chance(REWIRE_CHANCE) {
             for n in 0..3 {
