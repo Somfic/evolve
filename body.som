@@ -4,7 +4,7 @@ use som::gpu
 /// No part of a body is further than this from its middle.
 pub @const REACH: f32 = 8.0
 
-/// A grown part, a line with a round thickness, as the body lies facing +x, its first segment in the middle.
+/// A grown part, a line with a round thickness, as the body lies facing +x, around its own middle: what it turns about.
 @Copy
 pub struct Part {
     pub from: Vec2
@@ -133,6 +133,21 @@ impl Genome {
                 both[i] = true
                 count = count + 1
             }
+        }
+        // Where its middle is, by how much of it is where: not in its first segment, if it has a heavy head.
+        let mut whole = 0.0
+        let mut sum = vec2(0.0, 0.0)
+        for part in parts {
+            break if part.kind == EMPTY
+            let area = (part.to - part.from).length * part.radius
+            whole += area
+            sum = sum + (part.from + part.to) * (0.5 * area)
+        }
+        let centre = sum / whole.max(0.0001)
+        for i in 0..SEGMENTS {
+            let part = parts[i]
+            break if part.kind == EMPTY
+            parts[i] = Part { from: part.from - centre, to: part.to - centre, radius: part.radius, kind: part.kind }
         }
         // All of it as many times as big, but no further than a body can reach.
         let mut far = 0.001

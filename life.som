@@ -343,9 +343,10 @@ fn caught(a: &Around, i: usize, me: Creature, body: Traits, guard: u32, tick: u3
     let wide = room_of(me, body)
     let mut best: u32 = 0
     let mut found = HEALTHY
-    for dy in 0..3 {
-        for dx in 0..3 {
-            let at = square(me.pos, dx - 1, dy - 1)
+    let span = span_at(&a.wide, a.stamp, me.pos)
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let at = square(me.pos, dx - span, dy - span)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let it = a.near.clamped(n as usize)
                 continue if it.strain == HEALTHY || it.slot as usize == i
@@ -419,9 +420,10 @@ fn reached(a: &Around, held_by: &gpu::Buffer<u32>, i: usize, me: Creature, body:
     let foot = me.pos + turned(body.foot * scale_of(me, body), me.heading)
     let mut best = REACHED
     let mut found: u32 = 0
-    for dy in 0..3 {
-        for dx in 0..3 {
-            let at = square(foot, dx - 1, dy - 1)
+    let span = span_at(&a.wide, a.stamp, foot)
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let at = square(foot, dx - span, dy - span)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let j = a.near.clamped(n as usize).slot as usize
                 let its = a.traits.clamped(j)
@@ -460,9 +462,10 @@ fn jostled(a: &Around, acts: &gpu::Buffer<Act>, i: usize, me: Creature, body: Tr
     let mut right: i32 = 0
     let mut down: i32 = 0
     let mut inside: u32 = 0
-    for dy in 0..3 {
-        for dx in 0..3 {
-            let at = square(me.pos, dx - 1, dy - 1)
+    let span = span_at(&a.wide, a.stamp, me.pos)
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let at = square(me.pos, dx - span, dy - span)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let it = a.near.clamped(n as usize)
                 continue if it.slot as usize == i || it.wide <= 0.0
@@ -497,6 +500,10 @@ pub struct Whereabouts {
     order: gpu::Atomic<u32>
     pub starts: gpu::Buffer<u32>
     pub near: gpu::Buffer<Near>
+    /// `stamp` for each square that has a body in it or near it that reaches past the squares next to its own.
+    pub wide: gpu::Atomic<u32>
+    /// How often all have been put in their squares: `wide` needn't be wiped each time.
+    pub stamp: u32
 }
 
 /// How strongly a body is felt that swims as `act` says: by how much water it pushes aside, so that something big stands
@@ -509,6 +516,14 @@ fn wake_of(c: Creature, body: Traits, act: Act) -> f32 {
 }
 
 pub @const SQUARES: usize = 128
+
+/// A body that reaches further than this may touch one two squares off.
+@const STAYS_NEAR: f32 = 5.0
+
+/// How many squares off those may be that touch what's at `pos`.
+pub fn span_at(wide: &gpu::Buffer<u32>, stamp: u32, pos: Vec2) -> i32 {
+    if wide.clamped(square(pos, 0, 0)) == stamp { 2 } else { 1 }
+}
 
 /// The square `dx`, `dy` from the one `pos` is in, round the edges.
 pub fn square(pos: Vec2, dx: i32, dy: i32) -> usize {
@@ -631,7 +646,7 @@ struct Nearby {
     pub near: gpu::Buffer<Near>
 }
 
-/// Who gives genes to a child of the creature in `slot`, and 1: one that suits it, of all within `FARTHEST`, by chance. 0 if
+/// Who gives genes to a child of the creature in `slot`, and 1: one that suits it, of all within `NOT_FAR`, by chance. 0 if
 /// there's none.
 fn partner(a: &Nearby, genomes: &gpu::Scattered<Genome>, slot: usize, own: &Genome, tick: u32) -> u32 {
     let me = a.creatures.clamped(slot)
@@ -642,7 +657,7 @@ fn partner(a: &Nearby, genomes: &gpu::Scattered<Genome>, slot: usize, own: &Geno
             let at = square(me.pos, dx - 2, dy - 2)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let it = a.near.clamped(n as usize)
-                continue if it.slot as usize == slot || it.wide <= 0.0 || way_to(me.pos, it.pos).length > FARTHEST
+                continue if it.slot as usize == slot || it.wide <= 0.0 || way_to(me.pos, it.pos).length > NOT_FAR
                 // Drawn by who they are, not by where in the list.
                 let mut random = Random::new(it.slot, slot as u32, tick)
                 let drawn = random.next_u32()
@@ -680,6 +695,8 @@ struct Around {
     pub parts: gpu::Buffer<Part>
     pub starts: gpu::Buffer<u32>
     pub near: gpu::Buffer<Near>
+    pub wide: gpu::Buffer<u32>
+    pub stamp: u32
     pub claimed: gpu::Buffer<u32>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
@@ -766,9 +783,10 @@ fn touched(a: &Around, i: usize, me: Creature, body: Traits, act: Act, rules: Ru
         continue if mouth.kind != MOUTH
         let lips = wrapped(me.pos + turned(mouth.to * scale, me.heading))
         let gape = mouth.radius * scale + 0.15
-        for dy in 0..3 {
-            for dx in 0..3 {
-                let at = square(lips, dx - 1, dy - 1)
+        let span = span_at(&a.wide, a.stamp, lips)
+        for dy in 0..(span * 2 + 1) {
+            for dx in 0..(span * 2 + 1) {
+                let at = square(lips, dx - span, dy - span)
                 for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                     let it = a.near.clamped(n as usize)
                     let j = it.slot as usize
@@ -819,9 +837,10 @@ fn swallower(
     let wide = (body.area * grown(me, body) / f32::PI).sqrt()
     let mut best: u32 = 0
     let mut nearest: f32 = 1000.0
-    for dy in 0..3 {
-        for dx in 0..3 {
-            let at = square(me.pos, dx - 1, dy - 1)
+    let span = span_at(&a.wide, a.stamp, me.pos)
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let at = square(me.pos, dx - span, dy - span)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let it = a.near.clamped(n as usize)
                 let j = it.slot as usize
@@ -936,16 +955,17 @@ fn sensed(a: &Around, i: usize, me: Creature, body: Traits, watched: u32, tick: 
     let mut seen_far = range
     let mut seen: u32 = 0
     let mut seen_way = vec2(0.0, 0.0)
-    for dy in 0..5 {
-        for dx in 0..5 {
-            let at = square(me.pos, dx - 2, dy - 2)
+    let span: i32 = if range > NOT_FAR { 3 } else { 2 }
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let at = square(me.pos, dx - span, dy - span)
             for n in (a.starts.clamped(at))..(a.starts.clamped(at + 1)) {
                 let it = a.near.clamped(n as usize)
                 let j = it.slot as usize
                 continue if j == i
                 let way = way_to(me.pos, it.pos)
                 let far = way.length
-                if it.wake > 0.0 && touch > 0.0 && far < FARTHEST {
+                if it.wake > 0.0 && touch > 0.0 && far < NOT_FAR {
                     let wake = it.wake / far.max(1.0) * touch
                     if (wake > strongest || wake == strongest && it.slot + 1 < felt)
                         && !related(me, i, a.creatures.clamped(j), j)
@@ -1020,6 +1040,8 @@ impl Life {
                 rows: gpu.atomics(SQUARES)
                 order: gpu.atomics(SLOTS)
                 starts: gpu.buffer(SQUARES * SQUARES + 1)
+                wide: gpu.atomics(SQUARES * SQUARES)
+                stamp: 0
                 near: gpu.buffer(SLOTS)
             }
             acts: gpu.buffer(SLOTS)
@@ -1117,6 +1139,8 @@ impl Life {
         let (creatures, traits, acts) = (.creatures, .traits, .acts)
         let (tally, placed, order) = (.where_.tally, .where_.placed, .where_.order)
         let (thinkers, thinking) = (.thinkers, .thinking)
+        .where_.stamp += 1
+        let (wide, stamp) = (.where_.wide, .where_.stamp)
         // How many are in the squares before each: those in the rows above it, and those before it in its own.
         let many = .where_.tally.plain()
         let rows = .where_.rows.plain()
@@ -1194,6 +1218,14 @@ impl Life {
                 strain: if c.ill > 0 && c.dead == 0 { c.strain } else { HEALTHY }
             }
             if n < near.len { near.set(n, it) }
+            if it.reach > STAYS_NEAR {
+                for dy in 0..5 {
+                    for dx in 0..5 {
+                        let at = square(c.pos, dx - 2, dy - 2)
+                        if at < wide.len { wide.set(at, stamp) }
+                    }
+                }
+            }
         })
     }
 
@@ -1204,6 +1236,8 @@ impl Life {
         parts: .parts
         starts: .where_.starts
         near: .where_.near
+        wide: .where_.wide.plain()
+        stamp: .where_.stamp
         claimed: .claims.plain()
         nutrient: .water.nutrient.plain()
         detritus: .water.detritus.plain()
@@ -1855,10 +1889,6 @@ impl Life {
                     * size.sqrt()
                     * (body.area * size / HEFTY).min(1.0)
             ).clamp(-0.3, 0.3) * deep
-            // What pulls at its upper grip straightens it, up if it's lifted and down if it's weighed down.
-            let pulled = body.heave + (body.hand - body.foot) * after.hoist
-            let right = -turned(pulled, c.heading).x / body.spin_drag * RIGHTING * deep
-            let turn = turn + right.clamp(-0.08, 0.08)
             // What sinks lies on what it touches. A holdfast grips it, so that what's lighter than water stands up from there.
             let scale = scale_of(c, body)
             let foot = c.pos + turned(body.foot * scale, c.heading)
@@ -1868,6 +1898,13 @@ impl Life {
                 && fast < 0.01
                 && body.holdfast > 0.0
                 && place_at(&places, wrapped(foot)).rock < GRIP_ROOM
+            // What pulls at its upper grip straightens it, up if it's lifted and down if it's weighed down. One that's held turns
+            // about its foot, so that all that lifts it does so from there.
+            let pulled = body.heave + (body.hand - body.foot) * after.hoist - (if grips || holding {
+                body.foot * body.lift
+            } else { vec2(0.0, 0.0) })
+            let right = -turned(pulled, c.heading).x / body.spin_drag * RIGHTING * deep
+            let turn = turn + right.clamp(-0.08, 0.08)
             let holds = grips || deep > 0.0 && fast < 0.01 && body.lift <= 0.0 && place.rock < room_of(c, body) + 0.4
             // On its feet it goes along the rock, the way it faces, and turns those to it.
             let walks = stands.feet > 0.0 && !grips

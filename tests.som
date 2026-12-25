@@ -300,6 +300,21 @@ fn a_tail_that_is_a_little_askew_steers_both_ways() {
 }
 
 @test
+fn a_body_lies_around_its_true_middle() {
+    // A heavy head gives a tail a longer lever, wherever its first segment is.
+    let head = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 3.0, width: 3.0, mirror: 0 }
+    let tail = Segment { kind: MUSCLE, parent: 0, angle: f32::PI, length: 1.0, width: 0.5, mirror: 0 }
+    let shape = cell_with(&[tail, head]).grown()
+    let mut sum = vec2(0.0, 0.0)
+    for p in shape.parts {
+        break if p.kind == EMPTY
+        sum = sum + (p.from + p.to) * ((p.to - p.from).length * p.radius)
+    }
+    assert(sum.length < 0.001, "as much on all sides: {sum.x}, {sum.y}")
+    assert(shape.parts[0].to.x < 0.0, "its first segment is behind that")
+}
+
+@test
 fn a_body_grows_as_a_whole() {
     let mouth = Segment { kind: MOUTH, parent: 0, angle: 0.0, length: 1.0, width: 1.0, mirror: 0 }
     let mut one = cell_with(

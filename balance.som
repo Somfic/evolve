@@ -353,6 +353,9 @@ pub @const DIM: f32 = 0.3
 pub @const BLIND_REACH: f32 = 0.2
 pub @const FARTHEST: f32 = 16.0
 
+/// How far off somebody's swimming is felt at most, and one to have a child with is found.
+pub @const NOT_FAR: f32 = 16.0
+
 /// How much of what's round it an eye sees, the cosine of half its angle: a mere spot, and the clearest eye.
 pub @const SPOT_EDGE: f32 = -0.2
 pub @const EYE_EDGE: f32 = 0.5

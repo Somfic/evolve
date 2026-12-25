@@ -13,6 +13,8 @@ pub struct Seen {
     pub parts: gpu::Buffer<Part>
     pub acts: gpu::Buffer<Act>
     pub starts: gpu::Buffer<u32>
+    pub wide: gpu::Buffer<u32>
+    pub stamp: u32
     pub near: gpu::Buffer<Near>
     pub nutrient: gpu::Buffer<u32>
     pub detritus: gpu::Buffer<u32>
@@ -44,6 +46,8 @@ impl Seen {
         acts: life.acts
         starts: life.where_.starts
         near: life.where_.near
+        wide: life.where_.wide.plain()
+        stamp: life.where_.stamp
         nutrient: life.water.nutrient.plain()
         detritus: life.water.detritus.plain()
         oxygen: life.water.oxygen.plain()
@@ -263,9 +267,10 @@ pub fn look(seen: &Seen, at: Vec2, pixel: f32) -> Vec3 {
     if seen.wakes && pixel < 0.3 {
         colour = colour + vec3(0.20, 0.34, 0.46) * (stirred(seen, pos) * 2.0).min(0.8) * (1.0 - pixel / 0.3)
     }
-    for dy in 0..3 {
-        for dx in 0..3 {
-            let square = square(pos, dx - 1, dy - 1)
+    let span = span_at(&seen.wide, seen.stamp, pos)
+    for dy in 0..(span * 2 + 1) {
+        for dx in 0..(span * 2 + 1) {
+            let square = square(pos, dx - span, dy - span)
             let from = seen.starts.clamped(square)
             for n in from..(seen.starts.clamped(square + 1).min(from + 512)) {
                 let i = seen.near.clamped(n as usize).slot as usize
